@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rabbit Vinyl Cutter Driver</title>
+    <link rel="stylesheet" href="style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+        rel="stylesheet">
+</head>
+
+<body class="dark-theme">
+    <div id="app">
+        <header>
+            <div class="logo">
+                <span class="icon">🐇</span>
+                <h1>Rabbit Driver</h1>
+            </div>
+            <div class="status-bar">
+                <span id="serialStatus" class="status-badge disconnected">Disconnected</span>
+                <button id="connectBtn" class="primary-btn">Connect Cutter</button>
+            </div>
+        </header>
+
+        <main>
+            <aside class="controls">
+                <section class="panel settings">
+                    <h2>Settings</h2>
+                    <div class="field-group-row">
+                        <div class="field-group">
+                            <label for="canvasWidth">Canvas W (mm)</label>
+                            <input type="number" id="canvasWidth" value="300" step="1">
+                        </div>
+                        <div class="field-group">
+                            <label for="canvasHeight">Canvas H (mm)</label>
+                            <input type="number" id="canvasHeight" value="300" step="1">
+                        </div>
+                    </div>
+                    <div class="field-group">
+                        <label for="designScale" style="display: flex; justify-content: space-between;">Design Scale
+                            <span id="scaleVal">1.0</span></label>
+                        <input type="range" id="designScale" min="0.1" max="10.0" step="0.1" value="1.0">
+                    </div>
+                    <div class="field-group-row">
+                        <div class="field-group">
+                            <label for="designWidth">Width (mm)</label>
+                            <input type="number" id="designWidth" value="0" step="1">
+                        </div>
+                        <div class="field-group">
+                            <label for="designHeight">Height (mm)</label>
+                            <input type="number" id="designHeight" value="0" step="1">
+                        </div>
+                    </div>
+                    <div class="field-group">
+                        <label for="designRotation">Rotation (deg)</label>
+                        <input type="number" id="designRotation" value="0" step="1">
+                    </div>
+                    <div class="field-group-row" style="margin-top: 0.5rem;">
+                        <label class="toggle">
+                            <input type="checkbox" id="mirrorX"> Mirror X
+                        </label>
+                        <label class="toggle">
+                            <input type="checkbox" id="mirrorY" checked> Mirror Y
+                        </label>
+                        <label class="toggle">
+                            <input type="checkbox" id="optimizePath" checked> Optimize Path
+                        </label>
+                    </div>
+                    <div class="field-group-row" style="margin-top: 5px; font-size: 0.7rem; opacity: 0.6;">
+                        <span>X Offset: <span id="valX">0</span></span>
+                        <span>Y Offset: <span id="valY">0</span></span>
+                    </div>
+                </section>
+
+                <section class="panel dashboard">
+                    <h2>Control</h2>
+                    <div class="job-controls">
+                        <button id="startBtn" disabled>Start</button>
+                        <button id="pauseBtn" disabled>Pause</button>
+                        <button id="stopBtn" disabled>Stop</button>
+                    </div>
+
+                    <div id="progressContainer" class="progress-container" style="display: none; margin-top: 0.75rem;">
+                        <div class="progress-track">
+                            <div id="progressBar" class="progress-fill"></div>
+                        </div>
+                        <span id="progressText" class="progress-text"></span>
+                    </div>
+
+                    <div class="import-controls" style="margin-top: 1rem; display: flex; gap: 0.5rem; flex-wrap: wrap;">
+                        <button id="fileSelectBtn" class="secondary-btn" style="flex: 1; min-width: 100px;">Select
+                            File</button>
+                        <button id="groupBtn" class="secondary-btn" style="flex: 1; min-width: 100px;">Group</button>
+                        <button id="ungroupBtn" class="secondary-btn"
+                            style="flex: 1; min-width: 100px;">Ungroup</button>
+                        <button id="deleteBtn" class="danger-btn" style="flex: 1; width: 100%;">Delete Selected</button>
+                    </div>
+
+                    <details class="advanced-details"
+                        style="margin-top: 1rem; border-top: 1px solid rgba(255,255,255,0.1); padding-top: 1rem;">
+                        <summary
+                            style="cursor: pointer; color: #94a3b8; font-size: 0.8rem; text-transform: uppercase; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 0.5rem;">
+                            <span style="font-size: 1rem;">⚙️</span> Advanced Settings & Troubleshooting
+                        </summary>
+
+                        <div style="margin-top: 1rem;">
+                            <div class="field-group">
+                                <label for="protocol">Protocol</label>
+                                <select id="protocol">
+                                    <option value="gcode">Generic G-code</option>
+                                    <option value="hpgl" selected>HPGL (Rabbit Default)</option>
+                                </select>
+                            </div>
+                            <div class="field-group">
+                                <label for="baudRate">Baud Rate</label>
+                                <select id="baudRate">
+                                    <option value="9600" selected>9600</option>
+                                    <option value="19200">19200</option>
+                                    <option value="38400">38400</option>
+                                    <option value="57600">57600</option>
+                                    <option value="115200">115200</option>
+                                </select>
+                            </div>
+                            <div class="field-group-row">
+                                <div class="field-group" style="flex: 1;">
+                                    <label for="flowControl">Flow Control</label>
+                                    <select id="flowControl">
+                                        <option value="hardware" selected>Hardware (RTS/CTS)</option>
+                                        <option value="none">None</option>
+                                    </select>
+                                </div>
+                                <div class="field-group" style="flex: 1;">
+                                    <label for="lineEnding">Line Ending</label>
+                                    <select id="lineEnding">
+                                        <option value="\r\n" selected>CRLF (\r\n)</option>
+                                        <option value="\n">LF (\n)</option>
+                                        <option value="\r">CR (\r)</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="field-group-row"
+                                style="margin-top: 0.75rem; justify-content: flex-start; gap: 1rem; flex-wrap: wrap;">
+                                <label class="toggle"><input type="checkbox" id="dtrToggle" checked> DTR</label>
+                                <label class="toggle"><input type="checkbox" id="rtsToggle" checked> RTS</label>
+                                <label class="toggle"><input type="checkbox" id="rotateOutput" checked> Rotate
+                                    90°</label>
+                                <label class="toggle"><input type="checkbox" id="serialThrottle"> Safety
+                                    Throttle</label>
+                                <div id="throttleConfig"
+                                    style="display: none; align-items: center; gap: 0.5rem; font-size: 0.75rem;">
+                                    <input type="number" id="throttleDelay" value="50"
+                                        style="width: 50px; font-size: 0.7rem; padding: 2px;"> ms delay
+                                </div>
+                            </div>
+
+                            <div class="jog-controls" style="margin-top: 1.5rem;">
+                                <h3>Jogging</h3>
+                                <div class="jog-grid">
+                                    <button id="jogUp">↑</button>
+                                    <button id="jogLeft">←</button>
+                                    <button id="jogRight">→</button>
+                                    <button id="jogDown">↓</button>
+                                </div>
+                            </div>
+
+                            <div class="troubleshooting"
+                                style="margin-top: 1.5rem; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 1rem;">
+                                <h3
+                                    style="font-size: 0.75rem; color: #94a3b8; margin-bottom: 0.5rem; text-transform: uppercase;">
+                                    Troubleshooting</h3>
+                                <button id="testCircleBtn" class="secondary-btn" style="width: 100%;">Send Test
+                                    Circle</button>
+                            </div>
+
+                            <section class="panel terminal"
+                                style="margin-top: 1.5rem; background: rgba(0,0,0,0.2); border: 1px solid rgba(255,255,255,0.05);">
+                                <div class="panel-header"
+                                    style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+                                    <h2 style="margin-bottom: 0; font-size: 0.9rem;">Terminal</h2>
+                                    <select id="terminalMode"
+                                        style="font-size: 0.7rem; padding: 2px 4px; background: rgba(255,255,255,0.05);">
+                                        <option value="text">Text</option>
+                                        <option value="hex">Hex</option>
+                                    </select>
+                                </div>
+                                <div id="terminalLog" class="log-area" style="height: 120px; font-size: 0.75rem;"></div>
+                                <input type="text" id="manualCommand" placeholder="Send G-code/HPGL..."
+                                    style="margin-top: 0.5rem;">
+                            </section>
+                        </div>
+                    </details>
+            </aside>
+
+            <section class="preview-area">
+                <div class="canvas-container" id="canvasContainer">
+                    <canvas id="previewCanvas"></canvas>
+                    <div class="file-drop-overlay" id="dropZone">
+                        <div class="drop-zone-content">
+                            <span class="icon">📁</span>
+                            <p>Drop SVG or G-code here</p>
+                        </div>
+                    </div>
+                </div>
+                <input type="file" id="fileInput" hidden accept=".gcode,.nc,.cnc,.svg">
+                <div id="fileInfo" class="file-info" hidden>
+                    <span id="fileName">No file selected</span>
+                    <span id="fileSize"></span>
+                </div>
+            </section>
+        </main>
+    </div>
+    <script type="module" src="main.js"></script>
+</body>
+
+</html>
