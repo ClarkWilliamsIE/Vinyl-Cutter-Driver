@@ -64,6 +64,96 @@ export class SVGToGCode {
         return true;
     }
 
+    standardizeColor(colorStr) {
+        if (!colorStr) return null;
+        const lower = colorStr.toLowerCase().trim();
+        if (lower === 'none' || lower === 'transparent') return null;
+
+        if (!this.colorCache) this.colorCache = new Map();
+        if (this.colorCache.has(lower)) return this.colorCache.get(lower);
+
+        let result = lower;
+
+        if (/^#[0-9a-f]{3,8}$/.test(lower)) {
+            // Expand shorthand #rgb -> #rrggbb
+            if (lower.length === 4) {
+                result = '#' + lower[1] + lower[1] + lower[2] + lower[2] + lower[3] + lower[3];
+            } else {
+                result = lower.substring(0, 7);
+            }
+        } else {
+            const rgbMatch = lower.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+            if (rgbMatch) {
+                const toH = n => parseInt(n).toString(16).padStart(2, '0');
+                result = `#${toH(rgbMatch[1])}${toH(rgbMatch[2])}${toH(rgbMatch[3])}`;
+            } else {
+                const hslMatch = lower.match(/^hsla?\(\s*([\d.]+)\s*,\s*([\d.]+)%\s*,\s*([\d.]+)%/);
+                if (hslMatch) {
+                    const h = parseFloat(hslMatch[1]) / 360;
+                    const s = parseFloat(hslMatch[2]) / 100;
+                    const l = parseFloat(hslMatch[3]) / 100;
+                    let r, g, b;
+                    if (s === 0) {
+                        r = g = b = l;
+                    } else {
+                        const hue2rgb = (p, q, t) => {
+                            if (t < 0) t += 1; if (t > 1) t -= 1;
+                            if (t < 1/6) return p + (q - p) * 6 * t;
+                            if (t < 1/2) return q;
+                            if (t < 2/3) return p + (q - p) * (2/3 - t) * 6;
+                            return p;
+                        };
+                        const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+                        const p = 2 * l - q;
+                        r = hue2rgb(p, q, h + 1/3);
+                        g = hue2rgb(p, q, h);
+                        b = hue2rgb(p, q, h - 1/3);
+                    }
+                    const toH = x => Math.round(x * 255).toString(16).padStart(2, '0');
+                    result = `#${toH(r)}${toH(g)}${toH(b)}`;
+                } else {
+                    result = SVGToGCode.COLOR_NAMES[lower] || lower;
+                }
+            }
+        }
+
+        this.colorCache.set(lower, result);
+        return result;
+    }
+
+    static COLOR_NAMES = {
+        'black':'#000000','white':'#ffffff','red':'#ff0000','green':'#008000',
+        'blue':'#0000ff','yellow':'#ffff00','cyan':'#00ffff','magenta':'#ff00ff',
+        'orange':'#ffa500','purple':'#800080','pink':'#ffc0cb','gray':'#808080',
+        'grey':'#808080','silver':'#c0c0c0','gold':'#ffd700','brown':'#a52a2a',
+        'navy':'#000080','teal':'#008080','lime':'#00ff00','maroon':'#800000',
+        'olive':'#808000','coral':'#ff7f50','salmon':'#fa8072','violet':'#ee82ee',
+        'indigo':'#4b0082','turquoise':'#40e0d0','tan':'#d2b48c','khaki':'#f0e68c',
+        'crimson':'#dc143c','lavender':'#e6e6fa','beige':'#f5f5dc','ivory':'#fffff0',
+        'aqua':'#00ffff','fuchsia':'#ff00ff','chartreuse':'#7fff00','peru':'#cd853f',
+    };
+
+    resolveColor(el) {
+        let current = el;
+        while (current && current.tagName && current.tagName.toLowerCase() !== 'svg') {
+            const style = current.getAttribute('style') || '';
+            const strokeMatch = style.match(/stroke\s*:\s*([^;]+)/i);
+            if (strokeMatch && strokeMatch[1].trim() !== 'none') return this.standardizeColor(strokeMatch[1].trim());
+            
+            const strokeAttr = current.getAttribute('stroke');
+            if (strokeAttr && strokeAttr !== 'none') return this.standardizeColor(strokeAttr);
+
+            const fillMatch = style.match(/fill\s*:\s*([^;]+)/i);
+            if (fillMatch && fillMatch[1].trim() !== 'none') return this.standardizeColor(fillMatch[1].trim());
+
+            const fillAttr = current.getAttribute('fill');
+            if (fillAttr && fillAttr !== 'none') return this.standardizeColor(fillAttr);
+            
+            current = current.parentElement;
+        }
+        return '#000000';
+    }
+
     parseTransform(transformStr) {
         if (!transformStr) return null;
         const transforms = [];
@@ -167,6 +257,8 @@ export class SVGToGCode {
             }
         }
 
+        let lastColor = null;
+
         const processElement = (el, transformStack) => {
             if (!this.isVisible(el)) return;
 
@@ -178,7 +270,17 @@ export class SVGToGCode {
                 for (const child of el.children) {
                     processElement(child, newStack);
                 }
-            } else if (tag === 'path') {
+                return; // G tags don't draw directly
+            }
+            
+            // For drawn elements, resolve color and emit if changed
+            const shapeColor = this.resolveColor(el);
+            if (shapeColor && shapeColor !== lastColor) {
+                gcode.push(`; COLOR: ${shapeColor}`);
+                lastColor = shapeColor;
+            }
+
+            if (tag === 'path') {
                 const d = el.getAttribute('d');
                 if (d) {
                     const commands = this.parsePathData(d);

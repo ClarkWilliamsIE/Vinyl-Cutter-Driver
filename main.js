@@ -6,6 +6,16 @@ class Design {
         this.id = id;
         this.name = name;
         this.rawLines = lines;
+        
+        this.colors = new Set();
+        lines.forEach(line => {
+            if (line.startsWith('; COLOR:')) {
+                this.colors.add(line.split(':')[1].trim());
+            }
+        });
+        if (this.colors.size === 0) this.colors.add('#f8fafc'); // Default fallback
+        this.activeColors = new Set(this.colors);
+
         this.x = 0; // mm
         this.y = 0; // mm
         this.scale = 1.0;
@@ -15,111 +25,171 @@ class Design {
     }
 
     get lines() {
+        // Filter raw lines based on active colors
+        const filteredLines = [];
+        let currentColor = Array.from(this.colors)[0];
+
+        for (const line of this.rawLines) {
+            if (line.startsWith('; COLOR:')) {
+                currentColor = line.split(':')[1].trim();
+                if (this.activeColors.has(currentColor)) filteredLines.push(line);
+                continue;
+            }
+            if (this.activeColors.has(currentColor)) {
+                filteredLines.push(line);
+            }
+        }
+
         const optimize = document.getElementById('optimizePath')?.checked;
         if (optimize) {
             if (!this._optimizedLines) {
-                this._optimizedLines = this.optimizePaths(this.rawLines);
+                this._optimizedLines = this.optimizePaths(filteredLines);
             }
             return this._optimizedLines;
         }
-        return this.rawLines;
+        return filteredLines;
+    }
+    
+    invalidateOptimization() {
+        this._optimizedLines = null;
+        this._geometry = null;
+    }
+
+    invalidateGeometry() {
+        this._geometry = null;
+    }
+
+    /** Build (or return cached) typed-array geometry for fast canvas rendering. */
+    _buildGeometry() {
+        if (this._geometry) return this._geometry;
+
+        const palette = Array.from(this.colors);
+        const xs = [], ys = [], cmds = [], colorIdxArr = [];
+        let curColorIdx = 0;
+        let prevX = 0, prevY = 0;
+
+        for (const line of this.rawLines) {
+            if (line.startsWith('; COLOR:')) {
+                const c = line.split(':')[1].trim();
+                const idx = palette.indexOf(c);
+                curColorIdx = idx === -1 ? 0 : idx;
+                continue;
+            }
+            const upLine = line.toUpperCase();
+            const isG0 = /^G0(?:\s|$)/.test(upLine);
+            const isG1 = /^G1(?:\s|$)/.test(upLine);
+            if (!isG0 && !isG1) continue;
+
+            const xm = line.match(/X([-+]?[0-9]*\.?[0-9]+)/i);
+            const ym = line.match(/Y([-+]?[0-9]*\.?[0-9]+)/i);
+            const nx = xm ? parseFloat(xm[1]) : prevX;
+            const ny = ym ? parseFloat(ym[1]) : prevY;
+            xs.push(nx); ys.push(ny);
+            cmds.push(isG0 ? 0 : 1);
+            colorIdxArr.push(curColorIdx);
+            prevX = nx; prevY = ny;
+        }
+
+        this._geometry = {
+            xs: new Float32Array(xs),
+            ys: new Float32Array(ys),
+            cmds: new Uint8Array(cmds),
+            colorIdx: new Uint16Array(colorIdxArr),
+            palette,
+        };
+        return this._geometry;
     }
 
     optimizePaths(lines) {
         const header = [];
         const subPaths = [];
         let current = [];
-        const coordRegex = /([XYZ])([-+]?[0-9]*\.?[0-9]+)/gi;
-
         let foundFirstMove = false;
+
         lines.forEach(line => {
             const upLine = line.toUpperCase();
             const isMove = /^(G[0-3])(?:\s|$)/.test(upLine);
             const hasX = /X([-+]?[0-9]*\.?[0-9]+)/i.test(line);
             const hasY = /Y([-+]?[0-9]*\.?[0-9]+)/i.test(line);
-
-            if (!foundFirstMove && !isMove && !hasX && !hasY) {
-                header.push(line);
-                return;
-            }
+            if (!foundFirstMove && !isMove && !hasX && !hasY) { header.push(line); return; }
             foundFirstMove = true;
-
             if (/^G0(?:\s|$)/.test(upLine)) {
                 if (current.length > 0) subPaths.push(current);
                 current = [line];
             } else if (isMove || hasX || hasY) {
                 current.push(line);
-            } else {
-                if (current.length > 0) {
-                    current.push(line);
-                }
+            } else if (current.length > 0) {
+                current.push(line);
             }
         });
         if (current.length > 0) subPaths.push(current);
-
         if (subPaths.length <= 1) return lines;
 
-        let globalX = 0, globalY = 0;
-        const updateCoords = (line) => {
-            coordRegex.lastIndex = 0;
-            let match;
-            while ((match = coordRegex.exec(line)) !== null) {
-                if (match[1].toUpperCase() === 'X') globalX = parseFloat(match[2]);
-                if (match[1].toUpperCase() === 'Y') globalY = parseFloat(match[2]);
-            }
-        };
+        // Safety cap: skip sort if too many paths (already fast enough)
+        if (subPaths.length > 60000) {
+            console.warn('[optimizePaths] Too many paths to sort, skipping.');
+            return lines;
+        }
 
-        const getStartPos = (path) => {
-            // Need to know what X/Y would be BEFORE this path starts
-            // but the path itself might omit X or Y relying on previous state.
-            // For simplicity in this NN, we'll extract the first X/Y mentioned in the path.
-            let x = null, y = null;
-            for (const line of path) {
-                coordRegex.lastIndex = 0;
-                let match;
-                while ((match = coordRegex.exec(line)) !== null) {
-                    if (match[1].toUpperCase() === 'X' && x === null) x = parseFloat(match[2]);
-                    if (match[1].toUpperCase() === 'Y' && y === null) y = parseFloat(match[2]);
-                }
-                if (x !== null && y !== null) break;
+        // Extract start points
+        const getFirstXY = (path) => {
+            for (const ln of path) {
+                const xm = ln.match(/X([-+]?[0-9]*\.?[0-9]+)/i);
+                const ym = ln.match(/Y([-+]?[0-9]*\.?[0-9]+)/i);
+                if (xm && ym) return { x: parseFloat(xm[1]), y: parseFloat(ym[1]) };
             }
-            return { x: x ?? 0, y: y ?? 0 };
+            return { x: 0, y: 0 };
         };
-
-        const getEndPos = (path) => {
-            let x = null, y = null;
+        const getLastXY = (path) => {
             for (let i = path.length - 1; i >= 0; i--) {
-                coordRegex.lastIndex = 0;
-                let match;
-                while ((match = coordRegex.exec(path[i])) !== null) {
-                    if (match[1].toUpperCase() === 'X' && x === null) x = parseFloat(match[2]);
-                    if (match[1].toUpperCase() === 'Y' && y === null) y = parseFloat(match[2]);
-                }
-                if (x !== null && y !== null) break;
+                const xm = path[i].match(/X([-+]?[0-9]*\.?[0-9]+)/i);
+                const ym = path[i].match(/Y([-+]?[0-9]*\.?[0-9]+)/i);
+                if (xm && ym) return { x: parseFloat(xm[1]), y: parseFloat(ym[1]) };
             }
-            return { x: x ?? 0, y: y ?? 0 };
+            return { x: 0, y: 0 };
         };
 
+        // Build flat k-d tree over start points
+        const n = subPaths.length;
+        const pts = subPaths.map((p, i) => { const s = getFirstXY(p); return { x: s.x, y: s.y, idx: i }; });
+
+        const buildKD = (arr, depth = 0) => {
+            if (arr.length === 0) return null;
+            if (arr.length === 1) return { pt: arr[0], left: null, right: null };
+            const axis = depth % 2;
+            arr.sort((a, b) => axis === 0 ? a.x - b.x : a.y - b.y);
+            const mid = arr.length >> 1;
+            return {
+                pt: arr[mid],
+                left: buildKD(arr.slice(0, mid), depth + 1),
+                right: buildKD(arr.slice(mid + 1), depth + 1),
+            };
+        };
+
+        const nnSearch = (node, qx, qy, best, depth = 0) => {
+            if (!node) return best;
+            const d = Math.hypot(node.pt.x - qx, node.pt.y - qy);
+            if (!node.pt._visited && d < best.dist) best = { dist: d, pt: node.pt };
+            const axis = depth % 2;
+            const diff = axis === 0 ? qx - node.pt.x : qy - node.pt.y;
+            const [near, far] = diff <= 0 ? [node.left, node.right] : [node.right, node.left];
+            best = nnSearch(near, qx, qy, best, depth + 1);
+            if (diff * diff < best.dist) best = nnSearch(far, qx, qy, best, depth + 1);
+            return best;
+        };
+
+        const tree = buildKD([...pts]);
         const optimized = [...header];
-        const unvisited = [...subPaths];
-        let currentPos = { x: 0, y: 0 };
+        let curX = 0, curY = 0;
 
-        while (unvisited.length > 0) {
-            let minDist = Infinity;
-            let nextIdx = -1;
-
-            for (let i = 0; i < unvisited.length; i++) {
-                const start = getStartPos(unvisited[i]);
-                const dist = Math.hypot(start.x - currentPos.x, start.y - currentPos.y);
-                if (dist < minDist) {
-                    minDist = dist;
-                    nextIdx = i;
-                }
-            }
-
-            const nextPath = unvisited.splice(nextIdx, 1)[0];
-            optimized.push(...nextPath);
-            currentPos = getEndPos(nextPath);
+        for (let count = 0; count < n; count++) {
+            const best = nnSearch(tree, curX, curY, { dist: Infinity, pt: null });
+            if (!best.pt) break;
+            best.pt._visited = true;
+            const path = subPaths[best.pt.idx];
+            optimized.push(...path);
+            const end = getLastXY(path);
+            curX = end.x; curY = end.y;
         }
 
         return optimized;
@@ -235,47 +305,66 @@ class SerialManager {
     }
 
     /**
-     * Bulk send: writes an entire string in chunks.
-     * Hardware flow control (RTS/CTS) will pace the transfer —
-     * the cutter pulls data from its buffer at its own speed.
-     * Returns once all data has been handed to the serial port.
+     * Bulk send: accepts a plain string OR a generator that yields string chunks.
+     * Hardware flow control (RTS/CTS) paces the transfer.
+     * Returns true on success, false if aborted.
+     *
+     * Uses MessageChannel for yielding instead of setTimeout(0).
+     * MessageChannel tasks are NOT throttled in background tabs — Chrome clamps
+     * setTimeout to ≥1 s after ~1 min in background, which would stall the cut job.
      */
-    async sendBulk(dataString, abortCheck) {
+    async sendBulk(dataOrGen, abortCheck) {
         if (!this.isConnected || !this.writer) return;
         const encoder = new TextEncoder();
-        const allBytes = encoder.encode(dataString);
-        const totalBytes = allBytes.byteLength;
-        let sent = 0;
+        const isGen = typeof dataOrGen !== 'string';
+        const iterable = isGen ? dataOrGen : [dataOrGen];
+        const totalEstimate = isGen ? null : encoder.encode(dataOrGen).byteLength;
+        let totalSent = 0;
 
-        if (this.onLog) this.onLog(`Bulk sending ${totalBytes} bytes (${Math.ceil(totalBytes / this.CHUNK_SIZE)} chunks)...`, 'info');
+        if (!isGen && this.onLog) this.onLog(`Bulk sending ${totalEstimate} bytes...`, 'info');
 
-        while (sent < totalBytes) {
+        // Background-tab-safe yield: MessageChannel is not throttled unlike setTimeout(0)
+        const mcYield = () => new Promise(resolve => {
+            const mc = new MessageChannel();
+            mc.port1.onmessage = resolve;
+            mc.port2.postMessage(null);
+        });
+
+        for (const chunk of iterable) {
             if (abortCheck && abortCheck()) {
                 if (this.onLog) this.onLog('Bulk send aborted.', 'info');
                 return false;
             }
+            const bytes = encoder.encode(chunk);
+            let offset = 0;
+            while (offset < bytes.byteLength) {
+                if (abortCheck && abortCheck()) {
+                    if (this.onLog) this.onLog('Bulk send aborted.', 'info');
+                    return false;
+                }
+                const end = Math.min(offset + this.CHUNK_SIZE, bytes.byteLength);
+                await this.writer.write(bytes.slice(offset, end));
+                totalSent += end - offset;
+                offset = end;
+                if (this.onProgress && totalEstimate) this.onProgress(totalSent, totalEstimate);
 
-            const end = Math.min(sent + this.CHUNK_SIZE, totalBytes);
-            const chunk = allBytes.slice(sent, end);
-            await this.writer.write(chunk);
-            sent = end;
-
-            if (this.onProgress) this.onProgress(sent, totalBytes);
-
-            // Throttle / Yield to UI
-            const throttleEnabled = document.getElementById('serialThrottle')?.checked;
-            const throttleDelay = parseInt(document.getElementById('throttleDelay')?.value || '50');
-
-            if (throttleEnabled) {
-                await new Promise(r => setTimeout(r, throttleDelay));
-            } else {
-                await new Promise(r => setTimeout(r, 0));
+                const throttled = document.getElementById('serialThrottle')?.checked;
+                if (throttled) {
+                    // Safety Throttle: intentionally slow — setTimeout is fine here
+                    const delay = parseInt(document.getElementById('throttleDelay')?.value || '50');
+                    await new Promise(r => setTimeout(r, delay));
+                } else {
+                    // Normal mode: yield without background-tab throttling
+                    await mcYield();
+                }
             }
         }
 
-        if (this.onLog) this.onLog(`Bulk send complete: ${totalBytes} bytes sent.`, 'info');
+        if (this.onLog) this.onLog(`Bulk send complete: ${totalSent} bytes sent.`, 'info');
         return true;
     }
+
+
 
     async setSignals(signals) {
         if (!this.isConnected || !this.port) return;
@@ -423,8 +512,12 @@ class GCodeHandler {
             };
 
             let curX = design.bbox.minX, curY = design.bbox.minY;
-            design.lines.forEach(line => {
+            design.rawLines.forEach(line => {
                 const upLine = line.toUpperCase();
+                if (line.startsWith('; COLOR:')) {
+                    bakedLines.push(line);
+                    return;
+                }
                 const matchX = line.match(/X([-+]?[0-9]*\.?[0-9]+)/i);
                 const matchY = line.match(/Y([-+]?[0-9]*\.?[0-9]+)/i);
 
@@ -485,10 +578,56 @@ class GCodeHandler {
             if (xEl) xEl.textContent = Math.round(selected.x);
             if (yEl) yEl.textContent = Math.round(selected.y);
             if (fEl) fEl.textContent = selected.name;
+
+            const colorLayers = document.getElementById('colorLayers');
+            const colorContainer = document.getElementById('colorContainer');
+            if (colorLayers && colorContainer) {
+                if (selected.colors && selected.colors.size > 0) {
+                    colorLayers.style.display = 'block';
+                    colorContainer.innerHTML = '';
+                    selected.colors.forEach(c => {
+                        const lbl = document.createElement('label');
+                        lbl.className = 'toggle';
+                        lbl.style.display = 'flex';
+                        lbl.style.alignItems = 'center';
+                        lbl.style.gap = '0.3rem';
+                        lbl.style.background = 'rgba(255,255,255,0.05)';
+                        lbl.style.padding = '4px 8px';
+                        lbl.style.borderRadius = '4px';
+
+                        const chk = document.createElement('input');
+                        chk.type = 'checkbox';
+                        chk.checked = selected.activeColors.has(c);
+                        chk.addEventListener('change', (e) => {
+                            if (e.target.checked) selected.activeColors.add(c);
+                            else selected.activeColors.delete(c);
+                            selected.invalidateOptimization();
+                            this.draw();
+                        });
+
+                        const swatch = document.createElement('span');
+                        swatch.style.width = '12px';
+                        swatch.style.height = '12px';
+                        swatch.style.borderRadius = '50%';
+                        swatch.style.background = c;
+                        swatch.style.display = 'inline-block';
+                        swatch.style.border = '1px solid rgba(255,255,255,0.2)';
+
+                        lbl.appendChild(chk);
+                        lbl.appendChild(swatch);
+                        colorContainer.appendChild(lbl);
+                    });
+                } else {
+                    colorLayers.style.display = 'none';
+                }
+            }
+
         } else {
             if (wEl) wEl.value = 0;
             if (hEl) hEl.value = 0;
             if (fEl) fEl.textContent = "No file selected";
+            const colorLayers = document.getElementById('colorLayers');
+            if (colorLayers) colorLayers.style.display = 'none';
         }
     }
 
@@ -568,61 +707,89 @@ class GCodeHandler {
             };
         };
 
+        // Visible mm rectangle for viewport culling (with margin)
+        const visMX0 = (-viewOffsetX / finalScale) - 5;
+        const visMX1 = ((canvas.width - viewOffsetX) / finalScale) + 5;
+        const visMY0 = this.canvasHeight - ((canvas.height - viewOffsetY) / finalScale) - 5;
+        const visMY1 = this.canvasHeight - (-viewOffsetY / finalScale) + 5;
+
+        // LOD: minimum screen distance (px) between consecutive draw calls
+        const lodMinPx = 1.2;
+        const lodMinMM = lodMinPx / finalScale;
+
         this.designs.forEach((design, index) => {
             const isSelected = this.selectedIndices.has(index);
+
+            // Fast bbox visibility cull
+            const dRight  = design.x + design.bbox.width  * design.scale;
+            const dTop    = design.y + design.bbox.height * design.scale;
+            if (dRight < visMX0 || design.x > visMX1 || dTop < visMY0 || design.y > visMY1) return;
+
             ctx.save();
 
             const designW = design.bbox.width * design.scale;
             const designH = design.bbox.height * design.scale;
-
-            // Use the SAME rotation math as the payload builders
             const rad = (design.rotation * Math.PI) / 180;
-            const dcx = designW / 2;
-            const dcy = designH / 2;
+            const cosRad = Math.cos(rad), sinRad = Math.sin(rad);
+            const dcx = designW / 2, dcy = designH / 2;
+            const mX = this.mirrorX, mY = this.mirrorY;
 
             const getTransformedMM = (rawX, rawY) => {
                 let x = (rawX - design.bbox.minX) * design.scale;
                 let y = (rawY - design.bbox.minY) * design.scale;
-
-                if (this.mirrorX) x = designW - x;
-                if (this.mirrorY) y = designH - y;
-
-                const nx = (x - dcx) * Math.cos(rad) - (y - dcy) * Math.sin(rad) + dcx;
-                const ny = (x - dcx) * Math.sin(rad) + (y - dcy) * Math.cos(rad) + dcy;
-
+                if (mX) x = designW - x;
+                if (mY) y = designH - y;
+                const nx = (x - dcx) * cosRad - (y - dcy) * sinRad + dcx;
+                const ny = (x - dcx) * sinRad + (y - dcy) * cosRad + dcy;
                 return { x: design.x + nx, y: design.y + ny };
             };
 
-            ctx.strokeStyle = isSelected ? '#38bdf8' : 'rgba(148, 163, 184, 0.5)';
-            ctx.lineWidth = isSelected ? 1.5 : 1;
+            // Use typed-array geometry cache
+            const geo = design._buildGeometry();
+            const { xs, ys, cmds, colorIdx, palette } = geo;
+
+            ctx.lineWidth = 1;
+
+            let lastColorIdx = -1;
+            let lastDrawX = -Infinity, lastDrawY = -Infinity;
+
             ctx.beginPath();
 
-            let curX = 0, curY = 0;
-            const coordRegex = /([XYZ])([-+]?[0-9]*\.?[0-9]+)/gi;
+            for (let i = 0; i < xs.length; i++) {
+                const ci = colorIdx[i];
 
-            design.lines.forEach(line => {
-                const upLine = line.toUpperCase();
-                if (/^(G0|G1)(?:\s|$)/.test(upLine)) {
-                    coordRegex.lastIndex = 0;
-                    let match;
-                    while ((match = coordRegex.exec(line)) !== null) {
-                        const axis = match[1].toUpperCase();
-                        const val = parseFloat(match[2]);
-                        if (axis === 'X') curX = val;
-                        if (axis === 'Y') curY = val;
-                    }
-
-                    const mm = getTransformedMM(curX, curY);
-                    const px = mmToPx(mm.x, mm.y);
-
-                    if (upLine.includes('G1')) ctx.lineTo(px.x, px.y);
-                    else ctx.moveTo(px.x, px.y);
+                // Color change — stroke accumulated path and begin new one
+                if (ci !== lastColorIdx) {
+                    ctx.stroke();
+                    ctx.beginPath();
+                    const color = palette[ci] ?? '#f8fafc';
+                    const active = design.activeColors.has(color);
+                    ctx.strokeStyle = active ? color : (isSelected ? 'rgba(56,189,248,0.1)' : 'rgba(148,163,184,0.1)');
+                    if (isSelected) { ctx.shadowColor = color; ctx.shadowBlur = 2; }
+                    lastColorIdx = ci;
+                    lastDrawX = -Infinity; lastDrawY = -Infinity;
                 }
-            });
+
+                const cmd = cmds[i]; // 0=G0 moveTo, 1=G1 lineTo
+
+                // LOD: skip G1 points that are too close to the last drawn point
+                if (cmd === 1) {
+                    const dx = xs[i] - lastDrawX, dy = ys[i] - lastDrawY;
+                    if (dx * dx + dy * dy < lodMinMM * lodMinMM) continue;
+                }
+
+                const mm = getTransformedMM(xs[i], ys[i]);
+                const px = mmToPx(mm.x, mm.y);
+
+                if (cmd === 0) ctx.moveTo(px.x, px.y);
+                else           ctx.lineTo(px.x, px.y);
+
+                lastDrawX = xs[i]; lastDrawY = ys[i];
+            }
             ctx.stroke();
+            ctx.shadowBlur = 0;
 
             if (isSelected) {
-                // Compute axis-aligned bounding box of the rotated design
                 const corners = [
                     getTransformedMM(design.bbox.minX, design.bbox.minY),
                     getTransformedMM(design.bbox.maxX, design.bbox.minY),
@@ -637,8 +804,6 @@ class GCodeHandler {
                 ctx.setLineDash([2, 5]);
                 ctx.strokeRect(bMin.x, bMax.y, bMax.x - bMin.x, bMin.y - bMax.y);
                 ctx.setLineDash([]);
-
-                // Only draw resize handle if only ONE is selected
                 if (this.selectedIndices.size === 1) {
                     ctx.fillStyle = '#38bdf8';
                     ctx.beginPath();
@@ -648,6 +813,8 @@ class GCodeHandler {
             }
             ctx.restore();
         });
+
+
 
         // Origin crosshair
         ctx.strokeStyle = '#f8fafc';
@@ -1027,26 +1194,64 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const handleFiles = (files) => {
         Array.from(files).forEach(file => {
-            const reader = new FileReader();
-            reader.onload = (e) => {
-                const content = e.target.result;
-                const isSVG = file.name.toLowerCase().endsWith('.svg');
-                let lines = [];
+            const isSVG = file.name.toLowerCase().endsWith('.svg');
 
-                if (isSVG) {
-                    const converter = new SVGToGCode();
-                    lines = converter.convert(content);
-                } else {
-                    lines = content.split('\n')
+            if (isSVG) {
+                // SVG parsing via self-contained Web Worker (no DOM APIs needed)
+                const loadId = `loading-${Date.now()}`;
+                const loadDiv = document.createElement('div');
+                loadDiv.id = loadId;
+                loadDiv.className = 'loading-entry';
+                loadDiv.innerHTML = `<span>⏳ Parsing <b>${file.name}</b>…</span><progress id="${loadId}-bar" value="0" max="100" style="width:100%;margin-top:4px;"></progress>`;
+                const fileInfo = document.getElementById('fileInfo');
+                fileInfo.hidden = false;
+                fileInfo.appendChild(loadDiv);
+
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    const worker = new Worker('./svg-worker.js');
+                    let accumLines = [];
+
+                    worker.onmessage = (msg) => {
+                        const { type } = msg.data;
+                        if (type === 'batch') {
+                            accumLines.push(...msg.data.lines);
+                            const bar = document.getElementById(`${loadId}-bar`);
+                            if (bar) bar.value = Math.round(msg.data.received / msg.data.total * 100);
+                        } else if (type === 'done') {
+                            worker.terminate();
+                            document.getElementById(loadId)?.remove();
+                            gcode.addDesign(file.name, accumLines);
+                        } else if (type === 'error') {
+                            worker.terminate();
+                            document.getElementById(loadId)?.remove();
+                            if (serial.onLog) serial.onLog(`SVG parse error: ${msg.data.error}`, 'error');
+                        }
+                    };
+                    worker.onerror = (err) => {
+                        worker.terminate();
+                        document.getElementById(loadId)?.remove();
+                        if (serial.onLog) serial.onLog(`Worker error: ${err.message}`, 'error');
+                    };
+                    worker.postMessage({ svgText: e.target.result });
+                };
+                reader.readAsText(file);
+
+            } else {
+                // G-code / plain text: read synchronously (files are small)
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    const lines = e.target.result.split('\n')
                         .map(l => l.trim())
                         .filter(l => l.length > 0 && !l.startsWith(';'));
-                }
-                gcode.addDesign(file.name, lines);
-                document.getElementById('fileInfo').hidden = false;
-            };
-            reader.readAsText(file);
+                    gcode.addDesign(file.name, lines);
+                    document.getElementById('fileInfo').hidden = false;
+                };
+                reader.readAsText(file);
+            }
         });
     };
+
 
     fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
 
@@ -1096,125 +1301,88 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     /**
-     * Build the complete HPGL payload for all designs.
-     * Returns a single string ready to bulk-send.
+     * Generator: yields HPGL command chunks for all designs.
+     * Never builds the full payload string in memory.
      */
-    const buildHPGLPayload = (designs, rotate90, mirrorX, mirrorY) => {
-        const parts = ['IN;\nPU;\nSP1;\n'];
+    function* buildHPGLPayload(designs, rotate90, mirrorX, mirrorY) {
+        yield 'IN;\nPU;\nSP1;\n';
         let initialPos = null;
         let lastMachineX = null;
         let lastMachineY = null;
-
-        // Current parser state (persists across lines and designs)
-        let curX = 0;
-        let curY = 0;
-        let lastG = 'G0';
+        let curX = 0, curY = 0, lastG = 'G0';
 
         for (const design of designs) {
             const designW = design.bbox.width * design.scale;
             const designH = design.bbox.height * design.scale;
+            const rad = (design.rotation * Math.PI) / 180;
+            const cosR = Math.cos(rad), sinR = Math.sin(rad);
+            const cx = designW / 2, cy = designH / 2;
 
-            const getTransformedCoords = (rawX, rawY) => {
+            const getTC = (rawX, rawY) => {
                 let x = (rawX - design.bbox.minX) * design.scale;
                 let y = (rawY - design.bbox.minY) * design.scale;
-
                 if (mirrorX) x = designW - x;
                 if (mirrorY) y = designH - y;
-
-                const rad = (design.rotation * Math.PI) / 180;
-                const cx = designW / 2;
-                const cy = designH / 2;
-
-                const nx = (x - cx) * Math.cos(rad) - (y - cy) * Math.sin(rad) + cx;
-                const ny = (x - cx) * Math.sin(rad) + (y - cy) * Math.cos(rad) + cy;
-
-                let fx = design.x + nx;
-                let fy = design.y + ny;
-
-                if (rotate90) {
-                    return { x: fy, y: gcode.canvasWidth - fx };
-                }
-                return { x: fx, y: fy };
+                const nx = (x - cx) * cosR - (y - cy) * sinR + cx;
+                const ny = (x - cx) * sinR + (y - cy) * cosR + cy;
+                let fx = design.x + nx, fy = design.y + ny;
+                return rotate90 ? { x: fy, y: gcode.canvasWidth - fx } : { x: fx, y: fy };
             };
 
             for (const line of design.lines) {
                 const upLine = line.trim().toUpperCase();
                 const gMatch = upLine.match(/^(G[0-3])(?:\s|$)/);
                 if (gMatch) lastG = gMatch[1];
-
-                const isMove = /^(G[0-3])(?:\s|$)/.test(upLine);
                 const hasX = /X([-+]?[0-9]*\.?[0-9]+)/i.test(line);
                 const hasY = /Y([-+]?[0-9]*\.?[0-9]+)/i.test(line);
-
+                const isMove = /^(G[0-3])(?:\s|$)/.test(upLine);
                 if (isMove || hasX || hasY) {
                     const matchX = line.match(/X([-+]?[0-9]*\.?[0-9]+)/i);
                     const matchY = line.match(/Y([-+]?[0-9]*\.?[0-9]+)/i);
-
                     if (matchX) curX = parseFloat(matchX[1]);
                     if (matchY) curY = parseFloat(matchY[1]);
-
-                    const p = getTransformedCoords(curX, curY);
+                    const p = getTC(curX, curY);
                     const hX = Math.round(p.x * 40);
                     const hY = Math.round(p.y * 40);
-
-                    const isFirstMoveOfJob = initialPos === null;
-                    if (isFirstMoveOfJob) initialPos = { x: hX, y: hY };
-
-                    // Filter out redundant movements (same spot)
+                    const isFirst = initialPos === null;
+                    if (isFirst) initialPos = { x: hX, y: hY };
                     if (hX === lastMachineX && hY === lastMachineY) continue;
-
-                    // FORCE first move of the job to be PU (Pen Up) to avoid diagonal start lines
-                    const cmd = (isFirstMoveOfJob || lastG === 'G0') ? 'PU' : 'PD';
-                    parts.push(`${cmd}${hX},${hY};\n`);
-
-                    lastMachineX = hX;
-                    lastMachineY = hY;
+                    const cmd = (isFirst || lastG === 'G0') ? 'PU' : 'PD';
+                    yield `${cmd}${hX},${hY};\n`;
+                    lastMachineX = hX; lastMachineY = hY;
                 }
             }
         }
 
-        // Return to starting position (Home)
-        if (initialPos !== null) {
-            parts.push(`PU;\nPU${initialPos.x},${initialPos.y};\n`);
-        } else {
-            parts.push('PU;\nPU0,0;\n');
-        }
-        return parts.join('');
-    };
+        if (initialPos !== null) yield `PU;\nPU${initialPos.x},${initialPos.y};\n`;
+        else yield 'PU;\nPU0,0;\n';
+    }
 
     /**
-     * Build the complete G-code payload for all designs.
+     * Generator: yields G-code line chunks for all designs.
      */
-    const buildGCodePayload = (designs, rotate90, mirrorX, mirrorY) => {
-        const outputLines = [];
+    function* buildGCodePayload(designs, rotate90, mirrorX, mirrorY) {
         let startPos = null;
+        const YIELD_EVERY = 500; // yield a chunk every N lines
+        let buf = [];
+        const flush = function*() { if (buf.length) { yield buf.join('\r\n') + '\r\n'; buf = []; } };
 
         for (const design of designs) {
             const designW = design.bbox.width * design.scale;
             const designH = design.bbox.height * design.scale;
+            const rad = (design.rotation * Math.PI) / 180;
+            const cosR = Math.cos(rad), sinR = Math.sin(rad);
+            const cx2 = designW / 2, cy2 = designH / 2;
 
-            const getTransformedCoords = (rawX, rawY) => {
+            const getTC = (rawX, rawY) => {
                 let x = (rawX - design.bbox.minX) * design.scale;
                 let y = (rawY - design.bbox.minY) * design.scale;
-
-                // Apply mirroring relative to design center
                 if (mirrorX) x = designW - x;
                 if (mirrorY) y = designH - y;
-
-                const rad = (design.rotation * Math.PI) / 180;
-                const cx = designW / 2;
-                const cy = designH / 2;
-
-                const nx = (x - cx) * Math.cos(rad) - (y - cy) * Math.sin(rad) + cx;
-                const ny = (x - cx) * Math.sin(rad) + (y - cy) * Math.cos(rad) + cy;
-
-                let fx = design.x + nx;
-                let fy = design.y + ny;
-
-                if (rotate90) {
-                    return { x: fy, y: gcode.canvasWidth - fx };
-                }
-                return { x: fx, y: fy };
+                const nx = (x - cx2) * cosR - (y - cy2) * sinR + cx2;
+                const ny = (x - cx2) * sinR + (y - cy2) * cosR + cy2;
+                let fx = design.x + nx, fy = design.y + ny;
+                return rotate90 ? { x: fy, y: gcode.canvasWidth - fx } : { x: fx, y: fy };
             };
 
             let curX = design.bbox.minX, curY = design.bbox.minY;
@@ -1229,70 +1397,45 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (matchX || matchY) {
                     if (matchX) curX = parseFloat(matchX[1]);
                     if (matchY) curY = parseFloat(matchY[1]);
-
-                    const p = getTransformedCoords(curX, curY);
-
-                    // Track starting position for homing
+                    const p = getTC(curX, curY);
                     if (!startPos) startPos = { x: p.x, y: p.y };
 
-                    let transformedLine = line
+                    let tl = line
                         .replace(/X[-+]?[0-9]*\.?[0-9]+/i, `X${p.x.toFixed(3)}`)
                         .replace(/Y[-+]?[0-9]*\.?[0-9]+/i, `Y${p.y.toFixed(3)}`);
 
-                    // Handle arc center offsets (I, J)
                     if (matchI || matchJ) {
                         const iVal = matchI ? parseFloat(matchI[1]) : 0;
                         const jVal = matchJ ? parseFloat(matchJ[1]) : 0;
-
-                        // I,J are relative to current X,Y. To scale/rotate them, we treat them as a vector.
-                        const rad = (design.rotation * Math.PI) / 180;
-
-                        // 1. Scale
-                        let scaledI = iVal * design.scale;
-                        let scaledJ = jVal * design.scale;
-
-                        // 2. Mirror (invert the vector component if mirrored)
-                        if (mirrorX) scaledI = -scaledI;
-                        if (mirrorY) scaledJ = -scaledJ;
-
-                        // 3. Rotate
-                        let rotI = scaledI * Math.cos(rad) - scaledJ * Math.sin(rad);
-                        let rotJ = scaledI * Math.sin(rad) + scaledJ * Math.cos(rad);
-
-                        // 4. Output Rotation
-                        if (rotate90) {
-                            const tmp = rotI;
-                            rotI = rotJ; // Y becomes X
-                            rotJ = -tmp; // -X becomes Y
-                        }
-
-                        // If mirrored, the arc direction (G2 vs G3) reverses!
+                        let sI = iVal * design.scale, sJ = jVal * design.scale;
+                        if (mirrorX) sI = -sI;
+                        if (mirrorY) sJ = -sJ;
+                        let rI = sI * cosR - sJ * sinR;
+                        let rJ = sI * sinR + sJ * cosR;
+                        if (rotate90) { const tmp = rI; rI = rJ; rJ = -tmp; }
                         const isMirrored = (mirrorX ? 1 : 0) ^ (mirrorY ? 1 : 0);
                         if (isMirrored) {
-                            if (/^G2(?:\s|$)/.test(transformedLine)) transformedLine = transformedLine.replace('G2', 'G3');
-                            else if (/^G3(?:\s|$)/.test(transformedLine)) transformedLine = transformedLine.replace('G3', 'G2');
+                            if (/^G2(?:\s|$)/.test(tl)) tl = tl.replace('G2', 'G3');
+                            else if (/^G3(?:\s|$)/.test(tl)) tl = tl.replace('G3', 'G2');
                         }
-
-                        transformedLine = transformedLine
-                            .replace(/I[-+]?[0-9]*\.?[0-9]+/i, `I${rotI.toFixed(3)}`)
-                            .replace(/J[-+]?[0-9]*\.?[0-9]+/i, `J${rotJ.toFixed(3)}`);
+                        tl = tl.replace(/I[-+]?[0-9]*\.?[0-9]+/i, `I${rI.toFixed(3)}`)
+                               .replace(/J[-+]?[0-9]*\.?[0-9]+/i, `J${rJ.toFixed(3)}`);
                     }
-
-                    outputLines.push(transformedLine);
+                    buf.push(tl);
                 } else {
-                    outputLines.push(line);
+                    buf.push(line);
                 }
+
+                if (buf.length >= YIELD_EVERY) yield* flush();
             }
         }
 
-        // Return to starting position
-        if (startPos) {
-            outputLines.push(`G0 X${startPos.x.toFixed(3)} Y${startPos.y.toFixed(3)}`);
-        } else {
-            outputLines.push('G0 X0 Y0');
-        }
-        return outputLines.join('\r\n') + '\r\n';
-    };
+        const finalLine = startPos
+            ? `G0 X${startPos.x.toFixed(3)} Y${startPos.y.toFixed(3)}`
+            : 'G0 X0 Y0';
+        buf.push(finalLine);
+        yield* flush();
+    }
 
     document.getElementById('startBtn').addEventListener('click', async () => {
         if (isJobRunning) return;
@@ -1309,27 +1452,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
         try {
             if (protocol === 'hpgl') {
-                // Build the entire HPGL payload then bulk-send
-                if (serial.onLog) serial.onLog('Building HPGL payload...', 'info');
-                const payload = buildHPGLPayload(gcode.designs, rotate90, mirrorX, mirrorY);
-                if (serial.onLog) serial.onLog(`Payload ready: ${payload.length} chars, sending to cutter...`, 'info');
-
-                const success = await serial.sendBulk(payload, () => !isJobRunning);
-
-                if (success) {
-                    if (serial.onLog) serial.onLog('Job sent! Cutter is now running independently.', 'info');
-                }
+                if (serial.onLog) serial.onLog('Streaming HPGL payload to cutter...', 'info');
+                const success = await serial.sendBulk(buildHPGLPayload(gcode.designs, rotate90, mirrorX, mirrorY), () => !isJobRunning);
+                if (success && serial.onLog) serial.onLog('Job sent! Cutter is now running independently.', 'info');
             } else {
-                // Build the entire G-code payload then bulk-send
-                if (serial.onLog) serial.onLog('Building G-code payload...', 'info');
-                const payload = buildGCodePayload(gcode.designs, rotate90, mirrorX, mirrorY);
-                if (serial.onLog) serial.onLog(`Payload ready: ${payload.length} chars, sending to cutter...`, 'info');
-
-                const success = await serial.sendBulk(payload, () => !isJobRunning);
-
-                if (success) {
-                    if (serial.onLog) serial.onLog('Job sent! Cutter is now running independently.', 'info');
-                }
+                if (serial.onLog) serial.onLog('Streaming G-code payload to cutter...', 'info');
+                const success = await serial.sendBulk(buildGCodePayload(gcode.designs, rotate90, mirrorX, mirrorY), () => !isJobRunning);
+                if (success && serial.onLog) serial.onLog('Job sent! Cutter is now running independently.', 'info');
             }
         } catch (err) {
             console.error('Job error:', err);
