@@ -1122,7 +1122,7 @@ const trace = initTrace({
             d.penWidth = penWidth;
             requestDraw();
         }
-        toast(`${penWidth ? 'Contour fill' : 'Trace'} added: ${paths.length.toLocaleString()} paths.`, 'ok');
+        toast(`${penWidth ? 'Pen fill' : 'Trace'} added: ${paths.length.toLocaleString()} paths.`, 'ok');
     },
 });
 $('fillBtn').onclick = () => trace.openSelection(selected(), state.layers);

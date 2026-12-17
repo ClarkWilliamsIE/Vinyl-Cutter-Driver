@@ -21,6 +21,8 @@ const BUILTIN_PROFILES = [
 const DEFAULT_OPTS = {
     colorMode: 'multi', threshold: 128, invert: false, numColors: 0, widthMM: 100, detail: 8,
     penMM: 0.5, spacingMM: 0.5, thinAreas: true, replace: true, smoothing: 2, simplifyMM: 0.05, minLengthMM: 1, despeckle: true,
+    fillStyle: 'contour', density: 0.7, curl: 0.5, spillMM: 2, seed: 1,
+    scribbleStyle: 'loops', flow: 0.7, halo: 0, contrast: 1.2, autoLevels: true,
     showOriginal: true,
 };
 const MAX_PIXELS = 3_500_000;
@@ -143,6 +145,8 @@ export function initTrace(api) {
         trThreshold: 'threshold', trInvert: 'invert', trNumColors: 'numColors', trWidth: 'widthMM', trDetail: 'detail',
         trPen: 'penMM', trSpacing: 'spacingMM', trThin: 'thinAreas', trReplace: 'replace', trSmooth: 'smoothing',
         trSimplify: 'simplifyMM', trMinLen: 'minLengthMM', trShowOrig: 'showOriginal', trDespeckle: 'despeckle',
+        trDensity: 'density', trCurl: 'curl', trSpill: 'spillMM', trFlow: 'flow', trHalo: 'halo',
+        trContrast: 'contrast', trAutoLevels: 'autoLevels',
     };
     function syncControls() {
         for (const [id, k] of Object.entries(controls)) {
@@ -152,6 +156,8 @@ export function initTrace(api) {
         }
         document.querySelectorAll('input[name=trColorMode]').forEach(r => r.checked = r.value === O.colorMode);
         document.querySelectorAll('input[name=trMode]').forEach(r => r.checked = r.value === mode);
+        document.querySelectorAll('input[name=trFillStyle]').forEach(r => r.checked = r.value === O.fillStyle);
+        document.querySelectorAll('input[name=trScribbleStyle]').forEach(r => r.checked = r.value === O.scribbleStyle);
         renderProfiles();
         refreshVisibility();
     }
@@ -169,6 +175,18 @@ export function initTrace(api) {
     }
     document.querySelectorAll('input[name=trColorMode]').forEach(r => r.onchange = () => { O.colorMode = r.value; if (O.colorMode === 'multi' && !clusters.length) detectColors(); refreshVisibility(); changed(); });
     document.querySelectorAll('input[name=trMode]').forEach(r => r.onchange = () => { mode = r.value; refreshVisibility(); changed(); });
+    document.querySelectorAll('input[name=trFillStyle]').forEach(r => r.onchange = () => { O.fillStyle = r.value; refreshVisibility(); changed(); });
+    $('trReseed').onclick = () => { O.seed = (O.seed % 100000) + 1; changed(); };
+    document.querySelectorAll('input[name=trScribbleStyle]').forEach(r => r.onchange = () => { O.scribbleStyle = r.value; refreshVisibility(); changed(); });
+    $('trPortraitPreset').onclick = () => {
+        Object.assign(O, {
+            fillStyle: 'scribble', scribbleStyle: 'sketch', colorMode: 'single', penMM: 0.3, density: 1.5, curl: 0.3,
+            spillMM: 0, flow: 0.75, halo: 0.45, contrast: 1.6, autoLevels: true, threshold: 245, invert: false,
+            detail: Math.max(+O.detail || 8, 8), smoothing: 2, simplifyMM: 0.03,
+        });
+        mode = 'fill';
+        syncControls(); changed();
+    };
 
     function refreshVisibility() {
         const img = src?.kind === 'image';
@@ -181,9 +199,18 @@ export function initTrace(api) {
         $('trSizeSec').hidden = !img;
         $('trPenSec').hidden = mode !== 'fill';
         $('trReplaceRow').hidden = img;
+        const scrib = O.fillStyle === 'scribble';
+        $('trScribbleOpts').hidden = !scrib;
+        $('trSpacingField').hidden = scrib;
+        $('trThinRow').hidden = scrib;
+        $('trToneOpts').hidden = !(mode === 'fill' && scrib);
+        $('trFlow').closest('label').hidden = !scrib;
+        $('trHalo').closest('label').hidden = !(scrib && O.scribbleStyle === 'sketch');
         $('trModeHint').textContent = mode === 'outline'
             ? 'Traces the edge of each colour region — ready to cut in vinyl.'
-            : 'Fills each shape with concentric pen lines spaced by the pen width — for pen plotters.';
+            : (O.fillStyle === 'scribble'
+                ? 'A hand-drawn scribble: one continuous line that follows the dark areas and spills past their edges.'
+                : 'Fills each shape with concentric pen lines spaced by the pen width — for pen plotters.');
         $('trApply').textContent = img ? 'Add to canvas' : (O.replace ? 'Replace with fill' : 'Add fill');
     }
 
@@ -284,12 +311,31 @@ export function initTrace(api) {
             g.drawImage(img, 0, 0, w, h);
             const px = g.getImageData(0, 0, w, h).data;
             const masks = [];
+            const toneMode = mode === 'fill' && O.fillStyle === 'scribble';
             if (O.colorMode === 'single') {
                 const m = new Uint8Array(w * h), th = +O.threshold;
+                // auto levels: stretch the 1st–99th percentile of brightness to full range
+                let lo = 0, hi = 255;
+                if (toneMode && O.autoLevels) {
+                    const hist = new Uint32Array(256); let n = 0;
+                    for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 30) { hist[Math.round(0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2])]++; n++; }
+                    let acc = 0; lo = 0; hi = 255;
+                    for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * 0.01) { lo = v; break; } }
+                    acc = 0;
+                    for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= n * 0.01) { hi = v; break; } }
+                    if (hi - lo < 10) { lo = 0; hi = 255; }
+                }
+                const gamma = Math.max(0.2, +O.contrast || 1);
                 for (let i = 0, j = 0; j < w * h; i += 4, j++) {
                     if (px[i + 3] <= 30) continue;
-                    const lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
-                    m[j] = (O.invert ? lum >= th : lum < th) ? 1 : 0;
+                    let lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+                    if (toneMode && O.autoLevels) lum = Math.max(0, Math.min(255, (lum - lo) / (hi - lo) * 255));
+                    if (O.invert) lum = 255 - lum;
+                    if (toneMode) {
+                        // darkness below the threshold, 0–255, shaped by contrast (alpha fades it out too)
+                        const t = Math.pow(Math.max(0, Math.min(1, (th - lum) / Math.max(1, th))), gamma);
+                        m[j] = Math.round(t * 255 * px[i + 3] / 255);
+                    } else m[j] = lum < th ? 1 : 0;
                 }
                 masks.push({ color: '#000000', data: m });
             } else {
@@ -305,7 +351,7 @@ export function initTrace(api) {
                     }
                     datas[bi][j] = 1;
                 }
-                clusters.forEach((c, k) => { if (c.enabled) masks.push({ color: c.color, data: datas[k] }); });
+                clusters.forEach((c, k) => { if (c.enabled) masks.push({ color: c.color, data: toneMode ? datas[k].map(v => v * 255) : datas[k] }); });
                 if (!on.length) return null;
             }
             return { masks, w, h, pxPerMM: ppm, originX: 0, originY: 0 };
@@ -339,7 +385,7 @@ export function initTrace(api) {
             const px = g.getImageData(0, 0, w, h).data, m = new Uint8Array(w * h);
             let any = 0;
             for (let i = 3, j = 0; j < w * h; i += 4, j++) if (px[i] > 127) { m[j] = 1; any = 1; }
-            if (any) masks.push({ color: col.color, data: m });
+            if (any) masks.push({ color: col.color, data: mode === 'fill' && O.fillStyle === 'scribble' ? m.map(v => v * 255) : m });
         }
         return masks.length ? { masks, w, h, pxPerMM: ppm, originX: ox, originY: oy } : null;
     }
@@ -408,7 +454,7 @@ export function initTrace(api) {
                 const a = p.pts; cx.moveTo(X(a[0]), Y(a[1]));
                 for (let k = 2; k < a.length; k += 2) cx.lineTo(X(a[k]), Y(a[k + 1]));
             }
-            cx.strokeStyle = color; cx.lineWidth = penPx; cx.globalAlpha = result.mode === 'fill' ? 0.85 : 1;
+            cx.strokeStyle = color; cx.lineWidth = penPx; cx.globalAlpha = result.mode === 'fill' ? (O.fillStyle === 'scribble' ? 0.55 : 0.85) : 1;
             if (result.mode === 'outline' && /^#[0-9a-f]{6}$/i.test(color) && parseInt(color.slice(1), 16) > 0xd0d0d0) {
                 cx.save(); cx.strokeStyle = 'rgba(40,45,55,.6)'; cx.lineWidth = 2.6; cx.stroke(); cx.restore();
             }
@@ -436,7 +482,7 @@ export function initTrace(api) {
         if (src.kind === 'image') {
             api.addTraced(src.name, result.paths, { penWidth, world: false });
         } else {
-            api.addTraced(src.designs.length === 1 ? `${src.designs[0].name.replace(/\.[^.]+$/, '')} fill` : 'Contour fill', result.paths,
+            api.addTraced(src.designs.length === 1 ? `${src.designs[0].name.replace(/\.[^.]+$/, '')} fill` : 'Pen fill', result.paths,
                 { penWidth, world: true, replace: O.replace ? src.designs : null });
         }
         dlg.close();

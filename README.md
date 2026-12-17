@@ -15,7 +15,14 @@ A browser-based, zero-install driver for the Rabbit vinyl cutter and other HPGL 
 
 **Trace & Fill** (from PlotterFill)
 - **Trace image:** turn a PNG/JPG into cut outlines. "One colour" uses a brightness threshold. "Multi-colour" detects the colours automatically (or uses a set number) and makes one layer per colour. The background is left out automatically.
-- **Contour fill:** fill images or selected shapes with concentric pen lines for pen plotters. It uses pen profiles (tip size and line spacing, built-in or saved), adds centre lines for parts thinner than the pen, and the fill preview shows the real ink width.
+- **Pen fill:** fill images or selected shapes for pen plotters, in one of two styles:
+  - **Contour:** concentric lines spaced by the pen, with centre lines for parts thinner than the pen.
+  - **Scribble:** one continuous hand-drawn line. It builds up in dark areas, wanders loosely through light ones, and isn't confined to the shapes. It has two styles:
+    - *Loopy* curls around like a biro doodle.
+    - *Sketch strokes* draws long strokes that follow the form of the image (Flow), overshoot the edges, and flick back in pointed loops. Halo adds a loose cloud of loops around the subject.
+    - **Portrait sketch preset** sets everything up for a scribble portrait: a fine pen, auto levels, contrast, flow and halo. Use a photo with a plain, light background.
+    - Density, Loops, Spill and Contrast change the look, and "New scribble" redraws it with a new random seed.
+  - Pen profiles (tip size and spacing) can be built-in or saved, and the fill preview shows the real ink width.
 - Detail, smoothing, simplify, min length and despeckle controls, with a live preview.
 
 **Import**
