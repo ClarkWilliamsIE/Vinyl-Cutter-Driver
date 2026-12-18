@@ -681,7 +681,7 @@ $('fitMaterial').onclick = () => {
 
 function duplicate() {
     edit(sel => {
-        const clones = sel.map(d => { const c = d.clone(); c.name = d.name + ' copy'; c.moveBy(5, -5); return c; });
+        const clones = sel.map(d => { const c = d.clone(); c.name = d.name + ' copy'; c.moveBy(5, 5); return c; });
         state.designs.push(...clones);
         state.sel = new Set(clones.map(c => c.id));
     });
@@ -746,6 +746,113 @@ function deleteSel() {
     if (!state.sel.size) return;
     edit(() => { state.designs = state.designs.filter(d => !state.sel.has(d.id)); state.sel.clear(); });
 }
+// ═══ Clipboard: copy / cut / paste ═══════════════════════════════════════════
+// Copy keeps an exact internal copy (sizes, rotation, colours) and also puts an SVG of the
+// selection on the system clipboard, so it can be pasted into Inkscape/Illustrator.
+// Paste prefers our own copy; otherwise it imports SVG text, images (traced) or G-code/HPGL
+// from the system clipboard.
+const CLIP_TAG = 'rabbit-driver-clip';
+let clipboard = null, pasteCount = 0;
+
+function selectionSVG(sel, id) {
+    const paths = sel.flatMap(d => d.worldPaths());
+    const b = pathsBounds(paths);
+    if (!b) return '';
+    const f = n => +n.toFixed(3);
+    const byColor = new Map();
+    for (const p of paths) { if (!byColor.has(p.color)) byColor.set(p.color, []); byColor.get(p.color).push(p); }
+    let body = '';
+    for (const [color, ps] of byColor) {
+        body += `  <g fill="none" stroke="${color}" stroke-width="0.25">\n`;
+        for (const p of ps) {
+            const a = p.pts;
+            let d = '';
+            for (let k = 0; k < a.length; k += 2) d += (k ? 'L' : 'M') + f(a[k] - b.minX) + ' ' + f(b.maxY - a[k + 1]);
+            body += `    <path d="${d}${p.closed ? 'Z' : ''}"/>\n`;
+        }
+        body += '  </g>\n';
+    }
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<!-- ${CLIP_TAG}:${id} -->\n` +
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${f(b.w)}mm" height="${f(b.h)}mm" viewBox="0 0 ${f(b.w)} ${f(b.h)}">\n${body}</svg>\n`;
+}
+
+/** store the selection; returns the SVG text for the system clipboard (or '' if nothing selected) */
+function copySelection(cut = false) {
+    const sel = selected();
+    if (!sel.length) return '';
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    clipboard = { id, items: sel.map(d => d.snapshot()) };
+    pasteCount = cut ? -1 : 0; // after a cut, the first paste goes back in the same place
+    const svg = selectionSVG(sel, id);
+    if (cut) { pushHistory(); state.designs = state.designs.filter(d => !state.sel.has(d.id)); state.sel.clear(); changed(); }
+    toast(`${cut ? 'Cut' : 'Copied'} ${sel.length} object${sel.length === 1 ? '' : 's'}.`, 'info', 1800);
+    return svg;
+}
+
+function pasteInternal() {
+    if (!clipboard) return false;
+    pasteCount++;
+    const off = 5 * pasteCount;
+    pushHistory();
+    const clones = clipboard.items.map(s => { const d = Design.fromSnapshot(s).clone(); d.moveBy(off, off); return d; });
+    state.designs.push(...clones);
+    state.sel = new Set(clones.map(c => c.id));
+    changed();
+    return true;
+}
+
+function pasteFromData(text, files) {
+    if (clipboard && (clipboard.local || (text && text.includes(`${CLIP_TAG}:${clipboard.id}`)))) { pasteInternal(); return; }
+    if (files && files.length) { importFiles(files); return; }
+    if (text && /<svg[\s>]/i.test(text)) { importFiles([new File([text], 'pasted.svg', { type: 'image/svg+xml' })]); return; }
+    if (text && /^\s*IN;|(^|[;\n])\s*P[UD]-?\d/i.test(text)) { importFiles([new File([text], 'pasted.plt', { type: 'text/plain' })]); return; }
+    if (text && /^\s*G[0-3]\s*[XY]/im.test(text)) { importFiles([new File([text], 'pasted.gcode', { type: 'text/plain' })]); return; }
+    if (clipboard) { pasteInternal(); return; }
+    toast('Nothing to paste — copy some objects, an SVG or an image first.', 'info');
+}
+
+const clipboardIdle = () => !typing() && !document.querySelector('dialog[open]');
+document.addEventListener('copy', (e) => {
+    if (!clipboardIdle() || !state.sel.size) return;
+    e.preventDefault();
+    e.clipboardData.setData('text/plain', copySelection(false));
+});
+document.addEventListener('cut', (e) => {
+    if (!clipboardIdle() || !state.sel.size) return;
+    e.preventDefault();
+    e.clipboardData.setData('text/plain', copySelection(true));
+});
+document.addEventListener('paste', (e) => {
+    if (!clipboardIdle()) return;
+    e.preventDefault();
+    const dt = e.clipboardData;
+    pasteFromData(dt ? dt.getData('text/plain') : '', dt ? [...dt.files] : []);
+});
+// toolbar buttons (no keyboard event, so use the async clipboard API where allowed)
+$('copyBtn').onclick = async () => {
+    const svg = copySelection(false);
+    if (!svg) { toast('Select something to copy first.', 'info'); return; }
+    try { await navigator.clipboard.writeText(svg); } catch { clipboard.local = true; }
+};
+$('pasteBtn').onclick = async () => {
+    if (clipboard && clipboard.local) { pasteInternal(); return; }
+    try {
+        const items = await navigator.clipboard.read();
+        const files = [];
+        let text = '';
+        for (const it of items) {
+            for (const type of it.types) {
+                if (type.startsWith('image/') && type !== 'image/svg+xml') { const blob = await it.getType(type); files.push(new File([blob], 'pasted.' + type.split('/')[1], { type })); }
+                else if (type === 'text/plain' || type === 'image/svg+xml') text = await (await it.getType(type)).text();
+            }
+        }
+        pasteFromData(text, files);
+    } catch {
+        // browser blocked reading the clipboard: fall back to our own copy
+        if (!pasteInternal()) toast('The browser blocked clipboard access — use Ctrl/⌘+V instead.', 'warn');
+    }
+};
+
 $('duplicateBtn').onclick = duplicate;
 $('groupBtn').onclick = groupSel;
 $('ungroupBtn').onclick = ungroupSel;

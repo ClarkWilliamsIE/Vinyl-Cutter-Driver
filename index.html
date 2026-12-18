@@ -54,6 +54,7 @@
             <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
             <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5zM3 13l9 5 9-5"/></symbol>
             <symbol id="i-merge" viewBox="0 0 24 24"><circle cx="8" cy="12" r="5"/><circle cx="16" cy="12" r="5"/></symbol>
+            <symbol id="i-paste" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h6M9 18h3"/></symbol>
             <symbol id="i-select-all" viewBox="0 0 24 24"><path d="M5 3H3v2M19 3h2v2M5 21H3v-2M19 21h2v-2M9 3h2M13 3h2M9 21h2M13 21h2M3 9v2M3 13v2M21 9v2M21 13v2"/></symbol>
         </defs>
     </svg>
@@ -93,6 +94,9 @@
                 <span class="divider"></span>
                 <button class="icon-btn" id="undoBtn" title="Undo (Ctrl+Z)"><svg class="i"><use href="#i-undo" /></svg></button>
                 <button class="icon-btn" id="redoBtn" title="Redo (Ctrl+Shift+Z)"><svg class="i"><use href="#i-redo" /></svg></button>
+                <span class="divider"></span>
+                <button class="icon-btn" id="copyBtn" title="Copy (Ctrl/⌘+C) — also copies an SVG for other apps"><svg class="i"><use href="#i-copy" /></svg></button>
+                <button class="icon-btn" id="pasteBtn" title="Paste (Ctrl/⌘+V) — objects, or SVG / images from other apps"><svg class="i"><use href="#i-paste" /></svg></button>
             </div>
 
             <div class="conn">
@@ -159,6 +163,7 @@
                         <dt>Space / middle drag</dt><dd>pan</dd>
                         <dt>Wheel</dt><dd>zoom · F fit view</dd>
                         <dt>Arrows</dt><dd>nudge 1 mm (Shift 10)</dd>
+                        <dt>Ctrl+C / X / V</dt><dd>copy / cut / paste</dd>
                         <dt>Ctrl+D / G / Z</dt><dd>duplicate / group / undo</dd>
                     </dl>
                 </section>

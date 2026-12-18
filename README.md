@@ -48,6 +48,7 @@ A browser-based, zero-install driver for the Rabbit vinyl cutter and other HPGL 
 | Space+drag, middle or right drag | pan |
 | Wheel, `F` | zoom, fit view |
 | Arrows (Shift = 10 mm, Alt = 0.1 mm) | nudge |
+| Ctrl+C / Ctrl+X / Ctrl+V | copy / cut / paste (each paste is offset 5 mm; also pastes SVGs and images from other apps, and copies an SVG out) |
 | Ctrl+D / Ctrl+G / Ctrl+Shift+G | duplicate / group / ungroup |
 | Ctrl+Z / Ctrl+Shift+Z | undo / redo |
 | Delete | delete selection |
