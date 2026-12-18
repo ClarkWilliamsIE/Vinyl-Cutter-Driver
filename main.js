@@ -221,7 +221,7 @@ new ResizeObserver(() => {
 let drawQueued = false;
 function requestDraw() { if (!drawQueued) { drawQueued = true; requestAnimationFrame(() => { drawQueued = false; draw(); }); } }
 
-const SHEET = '#f4f3ef', ACCENT = '#ff6a3d', MARK = '#1d8cf8';
+const SHEET = '#f1f5f9', ACCENT = '#0ea5e9', MARK = '#a855f7';
 
 function niceStep(minPx) {
     for (const st of [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]) if (st * view.s >= minPx) return st;
@@ -320,7 +320,7 @@ function draw() {
     // marquee
     if (drag && drag.type === 'marquee') {
         const { x0, y0, x1, y1 } = drag;
-        ctx.fillStyle = 'rgba(255,106,61,.08)'; ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+        ctx.fillStyle = 'rgba(14,165,233,.08)'; ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
         ctx.strokeStyle = ACCENT; ctx.lineWidth = 1; ctx.setLineDash([4, 3]); ctx.strokeRect(x0 + .5, y0 + .5, x1 - x0, y1 - y0); ctx.setLineDash([]);
     }
 }
@@ -491,7 +491,7 @@ function drawTravel(job) {
     const mt = job.transform;
     const seqs = S.cutMode === 'all' ? [[...job.layers.flatMap(l => l.paths), ...job.extras]] : job.layers.map(l => [...l.paths, ...job.extras]);
     ctx.save();
-    ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,106,61,.75)'; ctx.setLineDash([3, 3]);
+    ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(14,165,233,.8)'; ctx.setLineDash([3, 3]);
     ctx.beginPath();
     let dots = [];
     for (const seq of seqs) {
@@ -1523,7 +1523,7 @@ function refreshSettingUi() {
     const mt = machineTransform(jobOpts());
     const [hx, hy] = mt.from(0, 0), o = jobOpts();
     const pos = `${hy > o.materialH / 2 ? 'top' : 'bottom'}-${hx > o.materialW / 2 ? 'right' : 'left'}`;
-    $('homeHint').textContent = `Machine 0,0 at ${pos} (orange target)`;
+    $('homeHint').textContent = `Machine 0,0 at ${pos} (blue target)`;
     updateCutButton();
 }
 document.querySelectorAll('[data-setting]').forEach(el => {

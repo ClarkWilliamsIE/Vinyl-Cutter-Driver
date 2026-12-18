@@ -415,7 +415,7 @@ export function initTrace(api) {
         const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
         cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
         cx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        cx.fillStyle = '#f4f3ef'; cx.fillRect(0, 0, r.width, r.height);
+        cx.fillStyle = '#f1f5f9'; cx.fillRect(0, 0, r.width, r.height);
         if (!src) return;
         // world-mm frame of the source
         let fx0, fy0, fw, fh;
