@@ -408,7 +408,11 @@
                 <p class="hint small" id="trModeHint"></p>
 
                 <div class="sub">
-                    <div class="sub-title">Colours</div>
+                    <div class="tr-colours-head">
+                        <div class="sub-title">Colours</div>
+                        <button class="btn xs ghost" id="trPick" title="Click a colour in the preview to switch it between fill and a single centre line"><svg class="i"><use href="#i-route" /></svg>Pick centre-line colour</button>
+                    </div>
+                    <p class="hint small" id="trPickHint" hidden>Click a colour in the preview to make it a centre line (click again to switch back). Press Esc when done.</p>
                     <div id="trImageColors">
                         <div class="segmented tiny">
                             <label><input type="radio" name="trColorMode" value="single"><span>One colour</span></label>
@@ -417,6 +421,7 @@
                         <div id="trSingle" class="tr-group">
                             <label class="tr-range"><span>Threshold</span><input type="range" id="trThreshold" min="1" max="254" step="1"><b id="trThresholdVal"></b></label>
                             <label class="opt"><input type="checkbox" id="trInvert"><span>Invert <small>trace light areas</small></span></label>
+                            <div class="tr-swatches" id="trSingleSwatch"></div>
                         </div>
                         <div id="trMulti" class="tr-group">
                             <label class="tr-range"><span>Colours</span><input type="range" id="trNumColors" min="0" max="12" step="1" title="0 = detect automatically"><b id="trNumColorsVal"></b></label>
@@ -445,7 +450,7 @@
                         <label class="field" title="Pen tip width"><span>Tip</span><input type="number" id="trPen" min="0.05" max="10" step="0.05"><em>mm</em></label>
                         <label class="field" title="Distance between fill lines"><span>Spacing</span><input type="number" id="trSpacing" min="0.05" max="20" step="0.05"><em>mm</em></label>
                     </div>
-                    <label class="opt"><input type="checkbox" id="trThin"><span>Centre lines <small>for parts thinner than the pen</small></span></label>
+                    <label class="opt"><input type="checkbox" id="trThin"><span>Thin parts <small>centre line where a ring won’t fit</small></span></label>
                     <label class="tr-range" title="How much closer the lines get towards the middle of each shape (1 = even spacing)"><span>Centre density</span><input type="range" id="trCentre" min="1" max="4" step="0.1"><b id="trCentreVal"></b></label>
                     <label class="tr-range" title="Inner rings soften into rounded, wandering shapes; the outer edge stays true"><span>Organic</span><input type="range" id="trOrganic" min="0" max="1" step="0.05"><b id="trOrganicVal"></b></label>
                     <button class="btn sm" id="trReseed" title="Same settings, different organic wobble"><svg class="i"><use href="#i-route" /></svg>New variation</button>

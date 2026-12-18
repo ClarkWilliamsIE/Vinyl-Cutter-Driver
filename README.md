@@ -16,6 +16,8 @@ A browser-based, zero-install driver for the Rabbit vinyl cutter and other HPGL 
 **Trace & Fill** (from PlotterFill)
 - **Trace image:** turn a PNG/JPG into cut outlines. "One colour" uses a brightness threshold. "Multi-colour" detects the colours automatically (or uses a set number) and makes one layer per colour. The background is left out automatically.
 - **Contour fill:** fill images or selected shapes with concentric pen lines for pen plotters. It uses pen profiles (tip size and line spacing, built-in or saved), adds centre lines for parts thinner than the pen, and the fill preview shows the real ink width.
+  - **Fill or Centre line per colour:** each colour can be filled (or outlined, when tracing for cutting) or drawn as a single centre line, one pen stroke down the middle of every line in that colour. Centre lines use a skeleton trace with small side branches trimmed, so thick strokes and lettering become clean single lines. Set it with the Fill/Centre switch next to each colour, or click **Pick centre-line colour** and then click that colour in the preview.
+  - **Thin parts** (on by default) still adds a centre line wherever a shape is narrower than the pen.
   - **Centre density** brings the lines closer together towards the middle of each shape, so the fill gets darker in the middle.
   - **Organic** softens the inner rings into rounded, wandering shapes, like topographic or wood-grain lines, while the outer edge stays true. "New variation" redraws the wobble with a new random seed.
 - Detail, smoothing, simplify, min length and despeckle controls, with a live preview.

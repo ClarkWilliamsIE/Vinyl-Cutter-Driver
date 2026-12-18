@@ -84,7 +84,10 @@ export function initTrace(api) {
 
     let src = null;      // {kind:'image', img, name} | {kind:'vector', designs, bounds, colors}
     let mode = 'outline';
-    let clusters = [];   // [{color, rgb, share, enabled}]
+    let clusters = [];   // [{color, rgb, share, enabled, style:'fill'|'centre'}]
+    let singleStyle = 'fill';
+    let picking = false;
+    let view = null;     // last preview transform, for the eyedropper
     let result = null;   // {paths, mode}
     let lastMasks = null;
     let seq = 0, timer = null;
@@ -171,7 +174,7 @@ export function initTrace(api) {
         });
     }
     document.querySelectorAll('input[name=trColorMode]').forEach(r => r.onchange = () => { O.colorMode = r.value; if (O.colorMode === 'multi' && !clusters.length) detectColors(); refreshVisibility(); changed(); });
-    document.querySelectorAll('input[name=trMode]').forEach(r => r.onchange = () => { mode = r.value; refreshVisibility(); changed(); });
+    document.querySelectorAll('input[name=trMode]').forEach(r => r.onchange = () => { mode = r.value; refreshVisibility(); renderAllSwatches(); changed(); });
     $('trReseed').onclick = () => { O.seed = (O.seed % 100000) + 1; changed(); };
 
     function refreshVisibility() {
@@ -192,20 +195,49 @@ export function initTrace(api) {
         $('trApply').textContent = img ? 'Add to canvas' : (O.replace ? 'Replace with fill' : 'Add fill');
     }
 
+    /** Fill | Centre toggle for one colour; `get`/`set` read and write its style */
+    function styleToggle(get, set) {
+        const wrap = document.createElement('span'); wrap.className = 'tr-style';
+        const mk = (val, text) => {
+            const b = document.createElement('button'); b.type = 'button'; b.textContent = text;
+            b.className = val + (get() === val ? ' on' : '');
+            b.title = val === 'centre' ? 'One pen line down the middle of this colour' : (mode === 'outline' ? 'Trace the outline of this colour' : 'Fill this colour with contour lines');
+            b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); if (get() !== val) { set(val); renderAllSwatches(); changed(); } };
+            return b;
+        };
+        wrap.append(mk('fill', mode === 'outline' ? 'Outline' : 'Fill'), mk('centre', 'Centre'));
+        return wrap;
+    }
+    function swatchRow(c, label, share) {
+        const row = document.createElement('label'); row.className = 'tr-swatch' + (c.enabled ? '' : ' off');
+        row.dataset.color = c.color;
+        const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = c.enabled;
+        cb.onchange = () => { c.enabled = cb.checked; row.classList.toggle('off', !c.enabled); changed(); };
+        const sw = document.createElement('i'); sw.style.background = c.color;
+        const name = document.createElement('span'); name.textContent = label;
+        const em = document.createElement('em'); em.textContent = share != null ? Math.round(share * 100) + '%' : '';
+        row.append(cb, sw, name, em, styleToggle(() => c.style || 'fill', (v) => { c.style = v; }));
+        return row;
+    }
     function renderSwatches() {
         const box = $('trSwatches');
         box.innerHTML = '';
-        clusters.forEach((c) => {
-            const row = document.createElement('label'); row.className = 'tr-swatch' + (c.enabled ? '' : ' off');
-            const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = c.enabled;
-            cb.onchange = () => { c.enabled = cb.checked; row.classList.toggle('off', !c.enabled); changed(); };
-            const sw = document.createElement('i'); sw.style.background = c.color;
-            const name = document.createElement('span'); name.textContent = `${colorName(c.color)} ${c.color}`;
-            const share = document.createElement('em'); share.textContent = c.share != null ? Math.round(c.share * 100) + '%' : '';
-            row.append(cb, sw, name, share);
-            box.appendChild(row);
-        });
+        clusters.forEach((c) => box.appendChild(swatchRow(c, `${colorName(c.color)} ${c.color}`, c.share)));
     }
+    function renderSingleSwatch() {
+        const box = $('trSingleSwatch'); box.innerHTML = '';
+        const row = document.createElement('div'); row.className = 'tr-swatch';
+        const sw = document.createElement('i'); sw.style.background = '#000';
+        const name = document.createElement('span'); name.textContent = 'Traced areas';
+        row.append(sw, name, document.createElement('em'), styleToggle(() => singleStyle, (v) => { singleStyle = v; }));
+        box.appendChild(row);
+    }
+    function renderVectorSwatches() {
+        if (src?.kind !== 'vector') return;
+        const box = $('trVectorSwatches'); box.innerHTML = '';
+        for (const c of src.colors) box.appendChild(swatchRow(c, c.name));
+    }
+    function renderAllSwatches() { renderSwatches(); renderSingleSwatch(); renderVectorSwatches(); }
 
     // ── colour detection on a thumbnail ──
     function detectColors() {
@@ -270,7 +302,7 @@ export function initTrace(api) {
         for (let x = 0; x < tw; x++) for (const y of [0, th - 1]) { const i = (y * tw + x) * 4; if (px[i + 3] > 30) { border[near(px[i], px[i + 1], px[i + 2])]++; nb++; } }
         for (let y = 0; y < th; y++) for (const x of [0, tw - 1]) { const i = (y * tw + x) * 4; if (px[i + 3] > 30) { border[near(px[i], px[i + 1], px[i + 2])]++; nb++; } }
         const bg = nb ? border.indexOf(Math.max(...border)) : -1;
-        clusters = found.map((f, i) => ({ ...f, enabled: !(i === bg && border[bg] / nb > 0.5) }));
+        clusters = found.map((f, i) => ({ ...f, enabled: !(i === bg && border[bg] / nb > 0.5), style: 'fill' }));
         renderSwatches();
     }
 
@@ -296,7 +328,7 @@ export function initTrace(api) {
                     const lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
                     m[j] = (O.invert ? lum >= th : lum < th) ? 1 : 0;
                 }
-                masks.push({ color: '#000000', data: m });
+                masks.push({ color: '#000000', data: m, style: singleStyle });
             } else {
                 if (!clusters.length) detectColors();
                 const on = clusters.filter(c => c.enabled);
@@ -310,7 +342,7 @@ export function initTrace(api) {
                     }
                     datas[bi][j] = 1;
                 }
-                clusters.forEach((c, k) => { if (c.enabled) masks.push({ color: c.color, data: datas[k] }); });
+                clusters.forEach((c, k) => { if (c.enabled) masks.push({ color: c.color, data: datas[k], style: c.style || 'fill' }); });
                 if (!on.length) return null;
             }
             return { masks, w, h, pxPerMM: ppm, originX: 0, originY: 0 };
@@ -344,7 +376,7 @@ export function initTrace(api) {
             const px = g.getImageData(0, 0, w, h).data, m = new Uint8Array(w * h);
             let any = 0;
             for (let i = 3, j = 0; j < w * h; i += 4, j++) if (px[i] > 127) { m[j] = 1; any = 1; }
-            if (any) masks.push({ color: col.color, data: m });
+            if (any) masks.push({ color: col.color, data: m, style: col.style || 'fill' });
         }
         return masks.length ? { masks, w, h, pxPerMM: ppm, originX: ox, originY: oy } : null;
     }
@@ -392,7 +424,8 @@ export function initTrace(api) {
         const pad = 18, s = Math.min((r.width - 2 * pad) / fw, (r.height - 2 * pad) / fh);
         const ox = (r.width - fw * s) / 2, oy = (r.height + fh * s) / 2;
         const X = (x) => ox + (x - fx0) * s, Y = (y) => oy - (y - fy0) * s;
-        if (O.showOriginal) {
+        view = { ox, oy, s, fx0, fy0, fw, fh };
+        if (O.showOriginal || picking) {
             cx.globalAlpha = 0.22;
             if (src.kind === 'image') cx.drawImage(src.img, X(0), Y(fh), fw * s, fh * s);
             else for (const d of src.designs) for (const p of d.worldPaths()) {
@@ -423,6 +456,68 @@ export function initTrace(api) {
     }
     new ResizeObserver(() => { if (dlg.open) drawPreview(); }).observe(cv);
 
+    // ── eyedropper: click a colour in the preview to toggle it between fill and centre line ──
+    function setPicking(on) {
+        picking = on;
+        $('trPick').classList.toggle('on', on);
+        $('trPickHint').hidden = !on;
+        cv.classList.toggle('picking', on);
+        drawPreview();
+    }
+    $('trPick').onclick = () => setPicking(!picking);
+    dlg.addEventListener('keydown', (e) => { if (e.key === 'Escape' && picking) { e.preventDefault(); setPicking(false); } });
+    let sampleCanvas = null;
+    cv.addEventListener('click', (e) => {
+        if (!picking || !src || !view) return;
+        const r = cv.getBoundingClientRect();
+        const px = e.clientX - r.left, py = e.clientY - r.top;
+        const wx = view.fx0 + (px - view.ox) / view.s, wy = view.fy0 + (view.oy - py) / view.s; // world mm
+        let hit = null;
+        if (src.kind === 'image') {
+            const img = src.img;
+            const ix = Math.floor((wx - view.fx0) / view.fw * img.naturalWidth), iy = Math.floor((1 - (wy - view.fy0) / view.fh) * img.naturalHeight);
+            if (ix < 0 || iy < 0 || ix >= img.naturalWidth || iy >= img.naturalHeight) return;
+            if (!sampleCanvas || sampleCanvas.img !== img) {
+                sampleCanvas = document.createElement('canvas');
+                sampleCanvas.width = img.naturalWidth; sampleCanvas.height = img.naturalHeight;
+                sampleCanvas.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0);
+                sampleCanvas.img = img;
+            }
+            const p = sampleCanvas.getContext('2d').getImageData(ix, iy, 1, 1).data;
+            if (p[3] <= 30) return;
+            if (O.colorMode === 'single') {
+                singleStyle = singleStyle === 'centre' ? 'fill' : 'centre';
+                hit = { color: '#000000' };
+            } else {
+                let bi = -1, bd = Infinity;
+                clusters.forEach((c, k) => { const d = (p[0] - c.rgb[0]) ** 2 + (p[1] - c.rgb[1]) ** 2 + (p[2] - c.rgb[2]) ** 2; if (d < bd) { bd = d; bi = k; } });
+                if (bi < 0) return;
+                hit = clusters[bi];
+            }
+        } else {
+            // which colour's shapes contain the clicked point (topmost colour wins)
+            const g = document.createElement('canvas').getContext('2d');
+            for (const c of [...src.colors].reverse()) {
+                const p2 = new Path2D();
+                for (const d of src.designs) for (const p of d.worldPaths(c.color)) {
+                    const a = p.pts; p2.moveTo(a[0], a[1]);
+                    for (let k = 2; k < a.length; k += 2) p2.lineTo(a[k], a[k + 1]);
+                    p2.closePath();
+                }
+                if (g.isPointInPath(p2, wx, wy, 'evenodd')) { hit = c; break; }
+            }
+            if (!hit) return;
+        }
+        if (hit.rgb || src.kind === 'vector') {   // a colour cluster / vector colour (single mode toggled above)
+            hit.style = hit.style === 'centre' ? 'fill' : 'centre';
+            hit.enabled = true;
+        }
+        renderAllSwatches();
+        const row = document.querySelector(`.tr-swatch[data-color="${hit.color}"]`) || $('trSingleSwatch').firstChild;
+        if (row) { row.classList.add('flash'); row.scrollIntoView({ block: 'nearest' }); }
+        changed();
+    });
+
     // ── open / apply ──
     function open() {
         result = null;
@@ -434,7 +529,7 @@ export function initTrace(api) {
     }
 
     $('trCancel').onclick = () => dlg.close();
-    dlg.addEventListener('close', () => { src = null; result = null; seq++; });
+    dlg.addEventListener('close', () => { src = null; result = null; seq++; if (picking) setPicking(false); });
     $('trApply').onclick = async () => {
         if (!result || !result.paths.length) return;
         const penWidth = result.mode === 'fill' ? +O.penMM : 0;
@@ -455,8 +550,9 @@ export function initTrace(api) {
                 img.onload = () => {
                     src = { kind: 'image', img, name: file.name };
                     mode = 'outline';
-                    clusters = [];
+                    clusters = []; singleStyle = 'fill';
                     if (O.colorMode === 'multi') detectColors();
+                    renderSingleSwatch();
                     $('trSource').textContent = `${file.name} · ${img.naturalWidth} × ${img.naturalHeight} px`;
                     open();
                     resolve();
@@ -470,20 +566,11 @@ export function initTrace(api) {
             const bs = designs.map(d => d.bounds());
             const minX = Math.min(...bs.map(b => b.minX)), minY = Math.min(...bs.map(b => b.minY));
             const maxX = Math.max(...bs.map(b => b.maxX)), maxY = Math.max(...bs.map(b => b.maxY));
-            const colors = [...new Set(designs.flatMap(d => d.colors))].map(c => ({ color: c, enabled: true, name: layers.find(l => l.color === c)?.name || colorName(c) }));
+            const colors = [...new Set(designs.flatMap(d => d.colors))].map(c => ({ color: c, enabled: true, style: 'fill', name: layers.find(l => l.color === c)?.name || colorName(c) }));
             src = { kind: 'vector', designs, bounds: { minX, minY, maxX, maxY, w: maxX - minX, h: maxY - minY }, colors };
             mode = 'fill';
             $('trSource').textContent = `${designs.length === 1 ? designs[0].name : designs.length + ' objects'} · ${(maxX - minX).toFixed(1)} × ${(maxY - minY).toFixed(1)} mm`;
-            const box = $('trVectorSwatches'); box.innerHTML = '';
-            for (const c of colors) {
-                const row = document.createElement('label'); row.className = 'tr-swatch';
-                const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = true;
-                cb.onchange = () => { c.enabled = cb.checked; row.classList.toggle('off', !c.enabled); changed(); };
-                const sw = document.createElement('i'); sw.style.background = c.color;
-                const name = document.createElement('span'); name.textContent = c.name;
-                row.append(cb, sw, name, document.createElement('em'));
-                box.appendChild(row);
-            }
+            renderVectorSwatches();
             open();
         },
     };

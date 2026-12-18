@@ -304,6 +304,92 @@ function contourField(sd, mask, w, h, step, first, centre, organic, pxPerMM, see
     return { F, max };
 }
 
+// ── centre lines (skeleton) ──────────────────────────────────────────────────
+/** Zhang–Suen thinning: shrinks each region to a 1-pixel-wide skeleton along its middle. */
+function thin(mask, w, h) {
+    const m = mask.slice();
+    let pts = [];
+    for (let i = w; i < w * (h - 1); i++) if (m[i]) pts.push(i);
+    const del = [];
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (let pass = 0; pass < 2; pass++) {
+            del.length = 0;
+            for (const i of pts) {
+                if (!m[i]) continue;
+                const p2 = m[i - w], p3 = m[i - w + 1], p4 = m[i + 1], p5 = m[i + w + 1],
+                    p6 = m[i + w], p7 = m[i + w - 1], p8 = m[i - 1], p9 = m[i - w - 1];
+                const B = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9;
+                if (B < 2 || B > 6) continue;
+                const A = (!p2 && p3) + (!p3 && p4) + (!p4 && p5) + (!p5 && p6) + (!p6 && p7) + (!p7 && p8) + (!p8 && p9) + (!p9 && p2);
+                if (A !== 1) continue;
+                if (pass === 0 ? (p2 && p4 && p6) || (p4 && p6 && p8) : (p2 && p4 && p8) || (p2 && p6 && p8)) continue;
+                del.push(i);
+            }
+            for (const i of del) m[i] = 0;
+            if (del.length) changed = true;
+        }
+        pts = pts.filter(i => m[i]);
+    }
+    // remove redundant "elbow" pixels so diagonal steps don't look like junctions
+    for (const i of pts) {
+        if (!m[i]) continue;
+        const n = m[i - w], e = m[i + 1], s = m[i + w], wv = m[i - 1];
+        if ((n && e && !s && !wv && !m[i + w - 1]) || (e && s && !n && !wv && !m[i - w - 1]) ||
+            (s && wv && !n && !e && !m[i - w + 1]) || (wv && n && !s && !e && !m[i + w + 1])) m[i] = 0;
+    }
+    return m;
+}
+
+/** Trace a skeleton into polylines (split at junctions), dropping short side-spurs. */
+function traceSkeleton(sk, sd, w, h) {
+    const N8 = [-w - 1, -w, -w + 1, 1, w + 1, w, w - 1, -1];
+    const nb = (i) => { const r = []; for (const d of N8) if (sk[i + d]) r.push(i + d); return r; };
+    const deg = (i) => { let c = 0; for (const d of N8) if (sk[i + d]) c++; return c; };
+    const seen = new Set();
+    const ek = (a, b) => a < b ? a * 16777216 + b : b * 16777216 + a;
+    const chains = [];
+    const walk = (a, b) => {
+        const path = [a, b]; seen.add(ek(a, b));
+        let prev = a, cur = b;
+        while (deg(cur) === 2) {
+            const next = nb(cur).find(q => q !== prev && !seen.has(ek(cur, q)));
+            if (next === undefined) break;
+            seen.add(ek(cur, next));
+            path.push(next); prev = cur; cur = next;
+            if (next === a) break; // closed loop
+        }
+        return path;
+    };
+    const pix = [];
+    for (let i = w; i < w * (h - 1); i++) if (sk[i]) pix.push(i);
+    for (const i of pix) {
+        if (deg(i) === 2) continue;
+        if (deg(i) === 0) continue;
+        for (const q of nb(i)) if (!seen.has(ek(i, q))) chains.push(walk(i, q));
+    }
+    for (const i of pix) { // pure loops (e.g. the letter O)
+        if (deg(i) !== 2) continue;
+        for (const q of nb(i)) if (!seen.has(ek(i, q))) chains.push(walk(i, q));
+    }
+    // prune spurs: a branch from a free end to a junction that is shorter than the stroke is wide
+    const out = [];
+    for (const c of chains) {
+        const a = c[0], b = c[c.length - 1];
+        const da = deg(a), db = deg(b);
+        const spur = (da === 1 && db >= 3) || (db === 1 && da >= 3);
+        if (spur) {
+            const j = da >= 3 ? a : b;
+            if (c.length < Math.max(4, sd[j] * 2.2 + 2)) continue;
+        }
+        const pts = [];
+        for (const i of c) pts.push(i % w, Math.floor(i / w));
+        out.push(pts);
+    }
+    return out;
+}
+
 // ── polyline cleanup (flat arrays) ──
 function isClosed(a) { return Math.hypot(a[0] - a[a.length - 2], a[1] - a[a.length - 1]) < 1e-6; }
 
@@ -384,6 +470,12 @@ self.onmessage = (e) => {
             for (let y = 0; y < h; y++) pm.set(m.data.subarray(y * w, y * w + w), (y + 1) * W + 1);
             if (opts.despeckle) pm = opening(pm, W, Ht);
             const { sd, max } = signedDistance(pm, W, Ht);
+            if (m.style === 'centre') {
+                // one pen stroke down the middle of every line/shape of this colour
+                for (const c of traceSkeleton(thin(pm, W, Ht), sd, W, Ht)) finish(m.color, c, false);
+                self.postMessage({ id, type: 'progress', value: (mi + 1) / masks.length });
+                return;
+            }
             const levels = [];
             if (mode === 'outline') levels.push(0);
             else {

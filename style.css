@@ -410,3 +410,14 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 
 #cutEstimate { margin-top: 8px; text-align: center; }
 #calibText a { color: var(--accent-2); }
+
+.tr-colours-head { display: flex; align-items: center; justify-content: space-between; }
+#trPick.on { color: var(--accent); background: rgba(255, 106, 61, .12); }
+.tr-swatch { position: relative; }
+.tr-swatch .tr-style { display: inline-flex; border: 1px solid var(--line-2); border-radius: 5px; overflow: hidden; flex: none; }
+.tr-swatch .tr-style button { background: transparent; border: 0; padding: 2px 7px; font-size: 10.5px; color: var(--muted); }
+.tr-swatch .tr-style button.on { background: var(--raise); color: var(--text); }
+.tr-swatch .tr-style button.on.centre { background: rgba(255, 106, 61, .18); color: var(--accent-2); }
+.tr-swatch.flash { animation: flash .6s; }
+@keyframes flash { 30% { background: rgba(255, 106, 61, .25); } }
+#trCanvas.picking { cursor: crosshair; }
