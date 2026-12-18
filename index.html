@@ -146,7 +146,7 @@
                         <button class="btn sm" id="groupBtn" title="Group (Ctrl+G)"><svg class="i"><use href="#i-group" /></svg>Group</button>
                         <button class="btn sm" id="ungroupBtn" title="Ungroup into separate shapes (Ctrl+Shift+G)"><svg class="i"><use href="#i-ungroup" /></svg>Ungroup</button>
                         <button class="btn sm" id="splitColorsBtn" title="Split into one object per colour"><svg class="i"><use href="#i-palette" /></svg>Split colours</button>
-                        <button class="btn sm" id="fillBtn" title="Fill the selected shapes with pen lines (contour or scribble)"><svg class="i"><use href="#i-fill" /></svg>Pen fill</button>
+                        <button class="btn sm" id="fillBtn" title="Fill the selected shapes with pen lines (contour fill)"><svg class="i"><use href="#i-fill" /></svg>Contour fill</button>
                         <button class="btn sm danger" id="deleteBtn" title="Delete (Del)"><svg class="i"><use href="#i-trash" /></svg>Delete</button>
                     </div>
                 </section>
@@ -395,7 +395,7 @@
                 </div>
                 <div class="segmented">
                     <label id="trOutlineOpt"><input type="radio" name="trMode" value="outline"><span>Outline (cut)</span></label>
-                    <label><input type="radio" name="trMode" value="fill"><span>Pen fill</span></label>
+                    <label><input type="radio" name="trMode" value="fill"><span>Contour fill (pen)</span></label>
                 </div>
                 <p class="hint small" id="trModeHint"></p>
 
@@ -409,10 +409,6 @@
                         <div id="trSingle" class="tr-group">
                             <label class="tr-range"><span>Threshold</span><input type="range" id="trThreshold" min="1" max="254" step="1"><b id="trThresholdVal"></b></label>
                             <label class="opt"><input type="checkbox" id="trInvert"><span>Invert <small>trace light areas</small></span></label>
-                            <div class="tr-group" id="trToneOpts">
-                                <label class="tr-range" title="Higher = more contrast: darks get darker, lights stay white"><span>Contrast</span><input type="range" id="trContrast" min="0.5" max="3" step="0.1"><b id="trContrastVal"></b></label>
-                                <label class="opt"><input type="checkbox" id="trAutoLevels"><span>Auto levels <small>stretch to full black–white</small></span></label>
-                            </div>
                         </div>
                         <div id="trMulti" class="tr-group">
                             <label class="tr-range"><span>Colours</span><input type="range" id="trNumColors" min="0" max="12" step="1" title="0 = detect automatically"><b id="trNumColorsVal"></b></label>
@@ -437,29 +433,14 @@
                         <button class="icon-btn" id="trProfileSave" title="Save as a new pen profile"><svg class="i"><use href="#i-download" /></svg></button>
                         <button class="icon-btn" id="trProfileDel" title="Delete this profile"><svg class="i"><use href="#i-trash" /></svg></button>
                     </div>
-                    <div class="segmented tiny">
-                        <label><input type="radio" name="trFillStyle" value="contour"><span>Contour</span></label>
-                        <label><input type="radio" name="trFillStyle" value="scribble"><span>Scribble</span></label>
-                    </div>
                     <div class="fields two">
                         <label class="field" title="Pen tip width"><span>Tip</span><input type="number" id="trPen" min="0.05" max="10" step="0.05"><em>mm</em></label>
-                        <label class="field" id="trSpacingField" title="Distance between fill lines"><span>Spacing</span><input type="number" id="trSpacing" min="0.05" max="20" step="0.05"><em>mm</em></label>
+                        <label class="field" title="Distance between fill lines"><span>Spacing</span><input type="number" id="trSpacing" min="0.05" max="20" step="0.05"><em>mm</em></label>
                     </div>
-                    <label class="opt" id="trThinRow"><input type="checkbox" id="trThin"><span>Centre lines <small>for parts thinner than the pen</small></span></label>
-                    <div class="tr-group" id="trScribbleOpts">
-                        <button class="btn sm primary" id="trPortraitPreset" title="Fine pen, long strokes that follow the face, a loose halo — for photos of people"><svg class="i"><use href="#i-fill" /></svg>Portrait sketch preset</button>
-                        <div class="segmented tiny">
-                            <label><input type="radio" name="trScribbleStyle" value="loops"><span>Loopy</span></label>
-                            <label><input type="radio" name="trScribbleStyle" value="sketch"><span>Sketch strokes</span></label>
-                        </div>
-                        <label class="tr-range" title="How many times the line passes over the darkest areas"><span>Density</span><input type="range" id="trDensity" min="0.1" max="3" step="0.05"><b id="trDensityVal"></b></label>
-                        <label class="tr-range" title="How loopy and curly the line is"><span>Loops</span><input type="range" id="trCurl" min="0" max="1" step="0.05"><b id="trCurlVal"></b></label>
-                        <label class="tr-range" title="How far the scribble spills past the dark areas (mm)"><span>Spill</span><input type="range" id="trSpill" min="0" max="10" step="0.5"><b id="trSpillVal"></b></label>
-                        <label class="tr-range" title="How strongly strokes follow the contours of the image"><span>Flow</span><input type="range" id="trFlow" min="0" max="1" step="0.05"><b id="trFlowVal"></b></label>
-                        <label class="tr-range" title="A loose cloud of loops around the subject"><span>Halo</span><input type="range" id="trHalo" min="0" max="1" step="0.05"><b id="trHaloVal"></b></label>
-                        <button class="btn sm" id="trReseed" title="Same settings, different random scribble"><svg class="i"><use href="#i-route" /></svg>New scribble</button>
-                        <p class="hint small">One continuous line: it lingers in dark areas and wanders through light ones. In one-colour mode, the threshold sets how light an area can be before it gets no ink.</p>
-                    </div>
+                    <label class="opt"><input type="checkbox" id="trThin"><span>Centre lines <small>for parts thinner than the pen</small></span></label>
+                    <label class="tr-range" title="How much closer the lines get towards the middle of each shape (1 = even spacing)"><span>Centre density</span><input type="range" id="trCentre" min="1" max="4" step="0.1"><b id="trCentreVal"></b></label>
+                    <label class="tr-range" title="Inner rings soften into rounded, wandering shapes; the outer edge stays true"><span>Organic</span><input type="range" id="trOrganic" min="0" max="1" step="0.05"><b id="trOrganicVal"></b></label>
+                    <button class="btn sm" id="trReseed" title="Same settings, different organic wobble"><svg class="i"><use href="#i-route" /></svg>New variation</button>
                     <label class="opt" id="trReplaceRow"><input type="checkbox" id="trReplace"><span>Replace the selected objects</span></label>
                 </div>
 
