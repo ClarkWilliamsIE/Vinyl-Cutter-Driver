@@ -92,13 +92,14 @@ function changed({ keepJob = false } = {}) {
 // ═══ Job cache (for preview of weed border / marks, stats, travel) ═══════════
 let jobCache = null, jobTimer = null;
 const totalPoints = () => state.designs.reduce((s, d) => s + d.geom.points, 0);
+let jobDirty = true;
 function invalidateJob() {
-    jobCache = null;
+    jobDirty = true;   // keep the last job for drawing until the new one is built
     clearTimeout(jobTimer);
     jobTimer = setTimeout(() => { getJob(); updateStats(); renderLayers(); requestDraw(); }, 160);
 }
 function getJob() {
-    if (!jobCache) jobCache = buildJob(state.designs, state.layers, jobOpts());
+    if (jobDirty || !jobCache) { jobCache = buildJob(state.designs, state.layers, jobOpts()); jobDirty = false; }
     return jobCache;
 }
 // ═══ Time estimates ═════════════════════════════════════════════════════════
@@ -262,10 +263,13 @@ function draw() {
 
     // designs
     const layerMap = new Map(state.layers.map(l => [l.color, l]));
+    anyStale = false;
     for (const d of state.designs) drawDesign(d, layerMap);
+    scheduleSpriteRefresh();
 
     // weed border / registration marks / travel (from job preview)
-    const job = totalPoints() < 80000 ? getJob() : jobCache;
+    // never rebuild the job mid-drag (it re-orders every path); it's rebuilt once you let go
+    const job = !jobDirty ? jobCache : (!drag && totalPoints() < 80000 ? getJob() : null);
     if (job) {
         const mt = job.transform;
         const trace = (p) => {
@@ -326,50 +330,161 @@ function roundRect(x, y, w, h, r) {
     ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
 }
 
-function drawDesign(d, layerMap) {
-    const b = d.bounds();
-    const [bx0, by0] = w2s(b.minX, b.maxY), [bx1, by1] = w2s(b.maxX, b.minY);
-    if (bx1 < -20 || by1 < -20 || bx0 > view.w + 20 || by0 > view.h + 20) return;
-    const m = d.matrix(), s = view.s, dpr = view.dpr;
-    const M = [s * m[0], -s * m[1], s * m[2], -s * m[3], view.ox + s * m[4], view.oy - s * m[5]];
-    const pxPerUnit = Math.sqrt(Math.abs(M[0] * M[3] - M[1] * M[2])) || 1;
+/**
+ * Paint a design's paths onto context `g`.
+ * L = local coords → target pixels; `unit` = target pixels per CSS pixel (line widths are in CSS px).
+ */
+function paintDesign(g, d, layerMap, L, unit) {
+    const pxPerUnit = Math.sqrt(Math.abs(L[0] * L[3] - L[1] * L[2])) / unit || 1;
     const lod = 0.5 / pxPerUnit, lod2 = lod * lod;
     const paths = d.geom.paths;
-
     for (const [color, idxs] of d.geom.groups) {
         const layer = layerMap.get(color);
         const on = !layer || layer.enabled;
-        ctx.beginPath();
-        ctx.setTransform(M[0] * dpr, M[1] * dpr, M[2] * dpr, M[3] * dpr, M[4] * dpr, M[5] * dpr);
+        g.beginPath();
+        g.setTransform(L[0], L[1], L[2], L[3], L[4], L[5]);
         for (const i of idxs) {
             const a = paths[i].pts, n = a.length;
             let lx = a[0], ly = a[1];
-            ctx.moveTo(lx, ly);
+            g.moveTo(lx, ly);
             for (let k = 2; k < n; k += 2) {
                 const x = a[k], y = a[k + 1];
                 if (k < n - 2 && (x - lx) * (x - lx) + (y - ly) * (y - ly) < lod2) continue;
-                ctx.lineTo(x, y); lx = x; ly = y;
+                g.lineTo(x, y); lx = x; ly = y;
             }
-            if (paths[i].closed) ctx.closePath();
+            if (paths[i].closed) g.closePath();
         }
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        g.setTransform(unit, 0, 0, unit, 0, 0);
         if (!on) {
-            ctx.strokeStyle = 'rgba(30,40,60,.16)'; ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]);
+            g.strokeStyle = 'rgba(30,40,60,.16)'; g.lineWidth = 1; g.setLineDash([3, 3]); g.stroke(); g.setLineDash([]);
             continue;
         }
         const light = luminance(color) > 0.8;
         if (d.penWidth > 0) {
             // pen-plotter fill: show the real ink width when the fill preview is on
-            ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-            ctx.strokeStyle = color; ctx.lineWidth = S.showFill ? Math.max(1, d.penWidth * view.s) : 1;
-            ctx.stroke();
-            ctx.lineCap = 'butt'; ctx.lineJoin = 'miter';
+            g.lineCap = 'round'; g.lineJoin = 'round';
+            g.strokeStyle = color; g.lineWidth = S.showFill ? Math.max(1, d.penWidth * view.s) : 1;
+            g.stroke();
+            g.lineCap = 'butt'; g.lineJoin = 'miter';
             continue;
         }
-        if (S.showFill) { ctx.fillStyle = color; ctx.fill('evenodd'); }
-        if (light) { ctx.strokeStyle = 'rgba(40,45,55,.55)'; ctx.lineWidth = 2.4; ctx.stroke(); }
-        ctx.strokeStyle = color; ctx.lineWidth = S.showFill ? 1 : 1.4; ctx.stroke();
+        if (S.showFill) { g.fillStyle = color; g.fill('evenodd'); }
+        if (light) { g.strokeStyle = 'rgba(40,45,55,.55)'; g.lineWidth = 2.4; g.stroke(); }
+        g.strokeStyle = color; g.lineWidth = S.showFill ? 1 : 1.4; g.stroke();
     }
+}
+
+// ── Cached drawing for heavy designs ────────────────────────────────────────
+// Dense fills can have tens of thousands of points. Instead of re-stroking them every
+// frame, they're drawn once into an offscreen bitmap; moving, panning, zooming, scaling
+// or rotating just transforms that bitmap, and it's redrawn sharp once things go still.
+const SPRITE_MIN_POINTS = 3000;
+const SPRITE_MAX_PX = 12e6, SPRITE_MAX_DIM = 8192;
+const sprites = new WeakMap();
+let spriteTimer = null;
+const inv = (a) => {
+    const det = a[0] * a[3] - a[1] * a[2];
+    return [a[3] / det, -a[1] / det, -a[2] / det, a[0] / det, (a[2] * a[5] - a[3] * a[4]) / det, (a[1] * a[4] - a[0] * a[5]) / det];
+};
+const mulM = (a, b) => [
+    a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5],
+];
+const contentKey = (d, layerMap) => `${S.showFill ? 1 : 0}|${d.penWidth}|` + d.colors.map(c => (layerMap.get(c)?.enabled === false ? 0 : 1)).join('');
+function visibleWorld(margin = 0) {
+    const [x0, y1] = s2w(0, 0), [x1, y0] = s2w(view.w, view.h);
+    const mx = (x1 - x0) * margin, my = (y1 - y0) * margin;
+    return { minX: x0 - mx, minY: y0 - my, maxX: x1 + mx, maxY: y1 + my };
+}
+function renderSprite(d, layerMap) {
+    const k = view.s * view.dpr;              // device px per mm
+    const b = d.bounds();
+    let R = b;
+    const fits = (r) => { const w = (r.maxX - r.minX) * k, h = (r.maxY - r.minY) * k; return w * h <= SPRITE_MAX_PX && w <= SPRITE_MAX_DIM && h <= SPRITE_MAX_DIM; };
+    if (!fits(R)) {
+        // zoomed right in on a big design: only cache what's on screen plus a margin
+        for (const margin of [0.25, 0.1, 0]) {
+            const v = visibleWorld(margin);
+            R = { minX: Math.max(b.minX, v.minX), minY: Math.max(b.minY, v.minY), maxX: Math.min(b.maxX, v.maxX), maxY: Math.min(b.maxY, v.maxY) };
+            if (fits(R)) break;
+        }
+        if (R.maxX <= R.minX || R.maxY <= R.minY) { sprites.delete(d); return null; }
+    }
+    const pad = 3;
+    const w = Math.max(1, Math.ceil((R.maxX - R.minX) * k) + pad * 2), h = Math.max(1, Math.ceil((R.maxY - R.minY) * k) + pad * 2);
+    const old = sprites.get(d);
+    const canvasEl = old && old.canvas.width >= w && old.canvas.height >= h && old.canvas.width <= w * 1.5 && old.canvas.height <= h * 1.5 ? old.canvas : document.createElement('canvas');
+    if (canvasEl.width !== w) canvasEl.width = w;
+    if (canvasEl.height !== h) canvasEl.height = h;
+    const g = canvasEl.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, w, h);
+    const M0 = d.matrix();
+    // local → sprite px
+    const L = [k * M0[0], -k * M0[1], k * M0[2], -k * M0[3], (M0[4] - R.minX) * k + pad, (R.maxY - M0[5]) * k + pad];
+    paintDesign(g, d, layerMap, L, view.dpr);
+    const sp = {
+        canvas: canvasEl, geom: d.geom, ckey: contentKey(d, layerMap), M0, k, R, clipped: R !== b,
+        // sprite px → world (at render time)
+        SPW: [1 / k, 0, 0, -1 / k, R.minX - pad / k, R.maxY + pad / k],
+    };
+    sprites.set(d, sp);
+    return sp;
+}
+/** true if the cached bitmap should be redrawn sharp (once things go still) */
+function spriteStale(d, sp, A) {
+    const isTranslate = Math.abs(A[0] - 1) < 1e-6 && Math.abs(A[3] - 1) < 1e-6 && Math.abs(A[1]) < 1e-6 && Math.abs(A[2]) < 1e-6;
+    if (!isTranslate) return true;
+    const r = view.s * view.dpr / sp.k;
+    if (r < 0.97 || r > 1.03) return true;
+    if (sp.clipped) {
+        // has the visible part of the design moved outside the cached region?
+        const b = d.bounds(), v = visibleWorld(0);
+        const need = { minX: Math.max(b.minX, v.minX) - A[4], maxX: Math.min(b.maxX, v.maxX) - A[4], minY: Math.max(b.minY, v.minY) - A[5], maxY: Math.min(b.maxY, v.maxY) - A[5] };
+        if (need.maxX > need.minX && need.maxY > need.minY &&
+            (need.minX < sp.R.minX - 0.01 || need.maxX > sp.R.maxX + 0.01 || need.minY < sp.R.minY - 0.01 || need.maxY > sp.R.maxY + 0.01)) return true;
+    }
+    return false;
+}
+let anyStale = false;
+function drawDesign(d, layerMap) {
+    const b = d.bounds();
+    const [bx0, by0] = w2s(b.minX, b.maxY), [bx1, by1] = w2s(b.maxX, b.minY);
+    if (bx1 < -20 || by1 < -20 || bx0 > view.w + 20 || by0 > view.h + 20) return;
+    const s = view.s, dpr = view.dpr;
+    if (d.geom.points < SPRITE_MIN_POINTS) {
+        const m = d.matrix();
+        const L = [s * m[0] * dpr, -s * m[1] * dpr, s * m[2] * dpr, -s * m[3] * dpr, (view.ox + s * m[4]) * dpr, (view.oy - s * m[5]) * dpr];
+        paintDesign(ctx, d, layerMap, L, dpr);
+        return;
+    }
+    let sp = sprites.get(d);
+    if (!sp || sp.geom !== d.geom || sp.ckey !== contentKey(d, layerMap)) sp = renderSprite(d, layerMap); // looks changed: redraw now
+    if (!sp) return;
+    const A = mulM(d.matrix(), inv(sp.M0));                    // world-then → world-now
+    const SC = [s * dpr, 0, 0, -s * dpr, view.ox * dpr, view.oy * dpr]; // world → device px
+    const T = mulM(SC, mulM(A, sp.SPW));
+    ctx.save();
+    ctx.setTransform(T[0], T[1], T[2], T[3], T[4], T[5]);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(sp.canvas, 0, 0);
+    ctx.restore();
+    if (spriteStale(d, sp, A)) anyStale = true;
+}
+/** after the view/designs stop changing, redraw cached bitmaps that have gone blurry or are incomplete */
+function scheduleSpriteRefresh() {
+    clearTimeout(spriteTimer);
+    if (!anyStale) return;
+    spriteTimer = setTimeout(() => {
+        if (drag) { scheduleSpriteRefresh(); return; }
+        const layerMap = new Map(state.layers.map(l => [l.color, l]));
+        for (const d of state.designs) {
+            const sp = sprites.get(d);
+            if (sp && spriteStale(d, sp, mulM(d.matrix(), inv(sp.M0)))) renderSprite(d, layerMap);
+        }
+        requestDraw();
+    }, 180);
 }
 
 function drawTravel(job) {
