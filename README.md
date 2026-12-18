@@ -28,7 +28,9 @@ A browser-based, zero-install driver for the Rabbit vinyl cutter and other HPGL 
 - **Smart order**: cuts the insides of letters and shapes before their outlines (so the vinyl doesn't shift), and keeps blade travel short.
 - Optional **overcut** to close shapes cleanly, **mirror** for heat-transfer vinyl, and HPGL speed/force (`VS`/`FS`).
 - **Pause / Resume** continues from where it stopped. Data is only ever split between whole commands, and the blade is lifted while paused.
+- **Time estimates** appear for the whole job (status bar and under the Cut button) and for each colour, plus a live "time left" countdown while cutting. After the last data is sent, it also tells you how long the cutter has left. Estimates start from a speed model (Machine → Time estimates), then tune themselves to your cutter by measuring its real pace on longer jobs.
 - **Keeps the computer awake** while a job runs, including the pause between colours. A green badge shows while this is active. Keep the tab visible, because browsers release the lock when a tab is hidden or minimised.
+- **XON/XOFF flow control** is always honoured. When the cutter says its buffer is full, sending stops until it says go. Data is also paced to the serial line speed, so a stop takes effect straight away. Without this, a cutter that uses XON/XOFF overflows on big jobs, loses bytes and can cut stray lines.
 - Optional "wait for ok" streaming for GRBL-style G-code machines, and a safety throttle for cutters that overflow their buffers.
 
 **Editor**

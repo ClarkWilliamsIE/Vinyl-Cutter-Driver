@@ -243,6 +243,7 @@
                     </div>
 
                     <button class="btn primary big" id="cutBtn"><svg class="i"><use href="#i-scissors" /></svg><span id="cutBtnLabel">Cut</span></button>
+                    <p class="hint small" id="cutEstimate"></p>
                     <div class="run-controls" id="runControls" hidden>
                         <button class="btn" id="pauseBtn"><svg class="i"><use href="#i-pause" /></svg><span>Pause</span></button>
                         <button class="btn danger" id="stopBtn"><svg class="i"><use href="#i-stop" /></svg>Stop</button>
@@ -269,6 +270,7 @@
                             <label class="field select"><span>Flow control</span>
                                 <select id="flowControl" data-setting="flowControl">
                                     <option value="hardware">RTS/CTS</option>
+                                    <option value="xonxoff">XON/XOFF</option>
                                     <option value="none">None</option>
                                 </select></label>
                             <label class="field select"><span>Line ending</span>
@@ -292,6 +294,11 @@
                                 <option value="end">Stay where it finished</option>
                             </select></label>
 
+                        <div class="sub">
+                            <div class="sub-title">Time estimates</div>
+                            <label class="field" title="Typical cutting speed, used until the estimates have tuned themselves (ignored if HPGL Speed is set)"><span>Cut speed</span><input type="number" id="estSpeed" data-setting="estSpeed" min="5" max="1000" step="5"><em>mm/s</em></label>
+                            <p class="hint small" id="calibText"></p>
+                        </div>
                         <div class="sub" data-show-for="hpgl">
                             <div class="sub-title">HPGL</div>
                             <div class="fields two">

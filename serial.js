@@ -18,7 +18,11 @@ export class SerialManager {
         this.reader = null;
         this.isConnected = false;
         this.lineEnding = '\r\n';
-        this.chunkSize = 1024;
+        this.chunkSize = 128;     // small, command-aligned chunks so an XOFF takes effect quickly
+        this.baudRate = 9600;
+        this.xoff = false;        // cutter asked us to stop sending (software flow control)
+        this._xonWaiters = [];
+        this._xoffSeen = false;
         this.listeners = {};
         this._rxBuf = '';
         this._okWaiters = [];
@@ -35,6 +39,11 @@ export class SerialManager {
     log(msg, type = 'info', bytes) { this.emit('log', msg, type, bytes); }
 
     async connect({ baudRate = 9600, flowControl = 'hardware', dtr = true, rts = true } = {}) {
+        // 'xonxoff' isn't a Web Serial mode: open without hardware flow control and handle
+        // XON/XOFF ourselves (we honour XON/XOFF in every mode anyway).
+        if (flowControl === 'xonxoff') flowControl = 'none';
+        this.baudRate = baudRate;
+        this.xoff = false;
         if (!this.supported) throw new Error('Web Serial is not supported in this browser');
         let port;
         try {
@@ -70,8 +79,19 @@ export class SerialManager {
                 while (true) {
                     const { value, done } = await this.reader.read();
                     if (done) break;
-                    const text = decoder.decode(value, { stream: true });
-                    this.log(text, 'received', value);
+                    // XON (0x11) / XOFF (0x13): the cutter's "go" / "stop, my buffer is full"
+                    let other = [];
+                    for (const b of value) {
+                        if (b === 0x13) this._setXoff(true);
+                        else if (b === 0x11) this._setXoff(false);
+                        else other.push(b);
+                    }
+                    if (!other.length) continue;
+                    const bytes = Uint8Array.from(other);
+                    const text = decoder.decode(bytes, { stream: true });
+                    // make other control characters visible instead of blank lines
+                    const shown = text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, c => `<0x${c.charCodeAt(0).toString(16).padStart(2, '0')}>`);
+                    this.log(shown, 'received', bytes);
                     this._rxBuf += text;
                     let nl;
                     while ((nl = this._rxBuf.search(/[\r\n]/)) >= 0) {
@@ -143,6 +163,27 @@ export class SerialManager {
         });
     }
 
+    _setXoff(on) {
+        if (on === this.xoff) { if (on) this._xoffCount = (this._xoffCount || 0) + 1; return; }
+        this.xoff = on;
+        if (on) {
+            this._xoffCount = (this._xoffCount || 0) + 1;
+            if (!this._xoffSeen) {
+                this._xoffSeen = true;
+                this.log('Cutter uses XON/XOFF flow control — sending now pauses whenever its buffer is full.', 'info');
+            }
+            this.emit('flow', true);
+        } else {
+            this._xonWaiters.splice(0).forEach(r => r());
+            this.emit('flow', false);
+        }
+    }
+    _waitXon() {
+        if (!this.xoff) return Promise.resolve();
+        return new Promise(r => this._xonWaiters.push(r));
+    }
+
+    get xoffCount() { return this._xoffCount || 0; }
     get busy() { return !!this._job; }
     get paused() { return !!(this._job && this._job.paused); }
 
@@ -162,6 +203,7 @@ export class SerialManager {
             if (r) r();
         }
         this._okWaiters.splice(0).forEach(w => w('abort'));
+        this._xonWaiters.splice(0).forEach(r => r());
     }
 
     /**
@@ -212,6 +254,10 @@ export class SerialManager {
 
         const mcYield = () => new Promise(r => { const mc = new MessageChannel(); mc.port1.onmessage = r; mc.port2.postMessage(null); });
         let sent = 0, penDown = false;
+        const bytesPerMs = (this.baudRate || 9600) / 10 / 1000;    // 8N1 = 10 bits per byte
+        const LEAD_MS = 250;                                          // how far ahead of the wire we may queue
+        let lineFree = performance.now();
+        this.xoff = false;
         try {
             for (let i = 0; i < chunks.length; i++) {
                 if (job.paused && !job.aborted) {
@@ -227,8 +273,20 @@ export class SerialManager {
                     }
                 }
                 if (job.aborted) return 'aborted';
+                // software flow control: hold while the cutter says its buffer is full
+                if (this.xoff) {
+                    await this._waitXon();
+                    if (job.aborted) return 'aborted';
+                    lineFree = performance.now();
+                }
+                // pace to the serial line rate so only a little data sits in OS/adapter buffers;
+                // otherwise an XOFF can't stop what is already queued and the cutter overflows
+                const lead = performance.now() - (lineFree - LEAD_MS);
+                if (lead < 0) await new Promise(r => setTimeout(r, -lead));
+                if (this.xoff) { i--; continue; }
                 const bytes = enc.encode(chunks[i]);
                 await this.writer.write(bytes);
+                lineFree = Math.max(lineFree, performance.now()) + bytes.byteLength / bytesPerMs;
                 if (o.waitOk) {
                     const res = await this._waitOk();
                     if (res === 'abort') return 'aborted';

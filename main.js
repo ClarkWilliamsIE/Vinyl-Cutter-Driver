@@ -1,6 +1,6 @@
 import {
     Design, bakeDesign, recolorGeom, buildJob, toHPGL, toGCode, toSVG, parseGCode, parseHPGL,
-    colorName, colorDistance, luminance, pathsBounds, travelLength, machineTransform,
+    colorName, colorDistance, luminance, pathsBounds, travelLength, machineTransform, estimateSeconds,
 } from './core.js';
 import { SerialManager } from './serial.js';
 import { initTrace } from './trace-ui.js';
@@ -17,7 +17,7 @@ const DEFAULTS = {
     flowControl: 'hardware', lineEnding: 'crlf', rotate90: true, dtr: true, rts: true, throttleOn: false,
     throttleDelay: 50, park: 'start', hpglSpeed: '', hpglForce: '', penPerLayer: false, gFeed: '',
     gPenUp: '', gPenDown: '', gWaitOk: false, svgUnits: 'mm', jogStep: '10', showFill: false,
-    showTravel: false, showGrid: true,
+    showTravel: false, showGrid: true, estSpeed: 80,
 };
 const S = (() => {
     try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; }
@@ -101,19 +101,82 @@ function getJob() {
     if (!jobCache) jobCache = buildJob(state.designs, state.layers, jobOpts());
     return jobCache;
 }
+// ═══ Time estimates ═════════════════════════════════════════════════════════
+// Model-based estimate, scaled by a factor learned from real jobs (measured while the
+// cutter paces the data with XON/XOFF), so estimates get closer to your machine over time.
+const CALIB_KEY = 'rabbit-time-calib-v1';
+let calib = (() => {
+    try { const c = JSON.parse(localStorage.getItem(CALIB_KEY) || 'null'); if (c && c.k > 0) return c; } catch { }
+    return { k: 1, n: 0 };
+})();
+const saveCalib = () => { try { localStorage.setItem(CALIB_KEY, JSON.stringify(calib)); } catch { } updateCalibText(); invalidateJob(); };
+const estOpts = () => ({ hpglSpeed: S.protocol === 'hpgl' ? S.hpglSpeed : '', estSpeed: S.estSpeed, baud: +S.baudRate });
+const rawEstimate = (seqs) => estimateSeconds(seqs, estOpts());
+const estimate = (seqs) => rawEstimate(seqs) * calib.k;
+function fmtDur(s) {
+    if (!isFinite(s)) return '—';
+    if (s < 50) return `${Math.max(5, Math.round(s / 5) * 5)} s`;
+    if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min`;
+    const h = Math.floor(s / 3600), mm = Math.round((s - h * 3600) / 60);
+    return mm ? `${h} h ${mm} min` : `${h} h`;
+}
+function fmtClock(s) {
+    s = Math.max(0, Math.round(s));
+    const h = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
+    return h ? `${h}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}` : `${mm}:${String(ss).padStart(2, '0')}`;
+}
+function updateCalibText() {
+    const el = $('calibText'); if (!el) return;
+    el.innerHTML = calib.n
+        ? `Tuned from ${calib.n} job${calib.n === 1 ? '' : 's'} on this cutter (×${calib.k.toFixed(2)}). <a href="#" id="calibReset">Reset</a>`
+        : 'Estimates tune themselves to your cutter after a longer job.';
+    const r = $('calibReset');
+    if (r) r.onclick = (e) => { e.preventDefault(); calib = { k: 1, n: 0 }; saveCalib(); };
+}
+
+/** live progress / time-left tracker for one job being sent */
+function makeTracker(estSec, totalBytes, paced) {
+    const t0 = performance.now(), xo0 = serial.xoffCount;
+    let samples = [[t0, 0]], sent = 0, bufEst = paced ? 0 : null;
+    return {
+        estSec,
+        update(s) {
+            sent = s;
+            const now = performance.now();
+            // once the cutter first says XOFF its buffer is full; from then on the send rate is
+            // the cutter's real working speed, and roughly `bufEst` bytes are always queued in it
+            if (bufEst === null && serial.xoffCount > xo0) { bufEst = s; samples = []; }
+            samples.push([now, s]);
+            while (samples.length > 2 && now - samples[0][0] > 30000) samples.shift();
+        },
+        elapsed: () => (performance.now() - t0) / 1000,
+        rate() {
+            if (bufEst === null || samples.length < 2) return null;
+            const [ta, sa] = samples[0], sb = samples[samples.length - 1][1];
+            const dt = (performance.now() - ta) / 1000;
+            return dt >= 8 && sb > sa ? (sb - sa) / dt : null;
+        },
+        remaining() {
+            const r = this.rate();
+            if (r) return (totalBytes - sent + bufEst) / r;
+            return Math.max(0, estSec - this.elapsed());
+        },
+    };
+}
+let activeTracker = null, cutterFreeAt = 0;
+
 function updateStats() {
     const job = jobCache;
-    if (!job || !job.layers.length) { $('jobStats').textContent = state.designs.length ? 'All layers hidden' : 'No paths'; $('outsideBadge').hidden = true; return; }
+    if (!job || !job.layers.length) { $('jobStats').textContent = state.designs.length ? 'All layers hidden' : 'No paths'; $('outsideBadge').hidden = true; if (!running) $('cutEstimate').textContent = ''; return; }
     let travel = 0;
     if (S.cutMode === 'all') travel = travelLength([...job.layers.flatMap(l => l.paths), ...job.extras]);
     else travel = job.layers.reduce((s, l) => s + travelLength([...l.paths, ...job.extras]), 0);
     let txt = `${job.stats.paths.toLocaleString()} paths · cut ${fmt(job.stats.cutLen / 1000, 2)} m · travel ${fmt(travel / 1000, 2)} m`;
-    if (+S.hpglSpeed > 0 && S.protocol === 'hpgl') {
-        const sec = (job.stats.cutLen + travel) / (+S.hpglSpeed * 10);
-        txt += ` · ≈ ${sec < 90 ? Math.ceil(sec) + ' s' : Math.ceil(sec / 60) + ' min'}`;
-    }
+    const secs = stepsFor(job, S.cutMode).reduce((s, st) => s + estimate([st.groups.flatMap(g => g.paths)]), 0);
+    txt += ` · ≈ ${fmtDur(secs)}`;
     if (job.ext) txt += ` · job ${fmt(job.ext.w, 0)} × ${fmt(job.ext.h, 0)} mm`;
     $('jobStats').textContent = txt;
+    if (!running) $('cutEstimate').textContent = `About ${fmtDur(secs)} of cutting` + (S.cutMode === 'layers' && job.layers.length > 1 ? ', plus swapping vinyl' : '') + '.';
     $('outsideBadge').hidden = !job.outside;
 }
 
@@ -733,7 +796,7 @@ function renderLayers() {
         const meta = document.createElement('div'); meta.className = 'layer-meta';
         const jl = job && job.layers.find(x => x.color === l.color);
         const count = state.designs.reduce((s, d) => s + (d.geom.groups.get(l.color)?.length || 0), 0);
-        meta.innerHTML = `<b>#${i + 1}</b> · ${count} path${count === 1 ? '' : 's'}` + (jl ? ` · ${fmt(jl.length / 1000, 2)} m` : (l.enabled ? '' : ' · skipped'));
+        meta.innerHTML = `<b>#${i + 1}</b> · ${count} path${count === 1 ? '' : 's'}` + (jl ? ` · ${fmt(jl.length / 1000, 2)} m · ~${fmtDur(estimate([[...jl.paths, ...job.extras]]))}` : (l.enabled ? '' : ' · skipped'));
         sw.title = `${l.color} — click to change colour; pick another layer’s colour to merge`;
         main.append(name, meta);
 
@@ -832,6 +895,10 @@ async function startCut(onlyColors) {
             }
             const payload = payloadFor(st.groups, opts);
             const label = steps.length > 1 ? `${i + 1}/${steps.length} · ${st.label}` : st.label;
+            const waitOk = S.protocol === 'gcode' && S.gWaitOk;
+            const raw = rawEstimate([st.groups.flatMap(g => g.paths)]);
+            activeTracker = makeTracker(raw * calib.k, new TextEncoder().encode(payload).byteLength, waitOk);
+            activeTracker.label = label;
             setProgress(0, label);
             serial.log(`Sending ${label} (${(payload.length / 1024).toFixed(1)} KB)…`);
             const res = await serial.runJob(payload, {
@@ -839,11 +906,21 @@ async function startCut(onlyColors) {
                 waitOk: S.protocol === 'gcode' && S.gWaitOk,
                 throttleMs: S.throttleOn ? Math.max(0, +S.throttleDelay || 0) : 0,
                 penUp: S.gPenUp, penDown: S.gPenDown,
-                onProgress: (f) => setProgress(f, label),
+                onProgress: (f, sent) => { activeTracker && activeTracker.update(sent); setProgress(f, label); },
             });
-            if (res === 'aborted') { aborted = true; break; }
+            if (res === 'aborted') { aborted = true; activeTracker = null; break; }
             completed++;
-            serial.log(`${label}: sent. The cutter runs from its own buffer now.`, 'info');
+            // the cutter still has its buffer to work through
+            const tr = activeTracker; activeTracker = null;
+            const finishIn = tr.remaining();
+            cutterFreeAt = performance.now() + finishIn * 1000;
+            // learn from real jobs where the cutter's pace was measurable
+            if (tr.rate() && tr.elapsed() > 20 && raw > 0) {
+                const kNew = Math.max(0.2, Math.min(6, (tr.elapsed() + finishIn) / raw));
+                calib = { k: calib.n ? calib.k * 0.6 + kNew * 0.4 : kNew, n: calib.n + 1 };
+                saveCalib();
+            }
+            serial.log(`${label}: sent. The cutter runs from its own buffer now — about ${fmtDur(finishIn)} to go.`, 'info');
         }
     } catch (err) {
         aborted = true;
@@ -851,7 +928,9 @@ async function startCut(onlyColors) {
         serial.log(`Job error: ${err.message}`, 'error');
     }
     setRunning(false);
-    if (!aborted && completed) toast(completed > 1 ? `All ${completed} colours sent to the cutter.` : 'Job sent to the cutter.', 'ok');
+    const left = Math.max(0, (cutterFreeAt - performance.now()) / 1000);
+    const tail = left > 3 ? ` It should finish in about ${fmtDur(left)}.` : '';
+    if (!aborted && completed) toast((completed > 1 ? `All ${completed} colours sent to the cutter.` : 'Job sent to the cutter.') + tail, 'ok', 7000);
     else if (aborted && completed) toast(`Stopped after ${completed} colour${completed === 1 ? '' : 's'}.`, 'warn');
 }
 
@@ -906,14 +985,21 @@ document.addEventListener('visibilitychange', () => {
 
 function setProgress(f, label) {
     $('progressFill').style.width = (f * 100).toFixed(1) + '%';
-    $('progressText').textContent = `${label} — ${Math.round(f * 100)}% sent`;
+    lastProgress = [f, label];
+    const tr = activeTracker;
+    const left = tr ? ` · about ${fmtClock(tr.remaining())} left` : '';
+    $('progressText').textContent = `${label} — ${Math.round(f * 100)}% sent${left}` + (serial.xoff ? ' · cutter busy' : '');
 }
+let lastProgress = null;
+// keep the countdown ticking even while the cutter holds us with XOFF
+setInterval(() => { if (running && activeTracker && lastProgress) setProgress(...lastProgress); }, 1000);
 function setPauseLabel(paused) {
     const b = $('pauseBtn');
     b.querySelector('use').setAttribute('href', paused ? '#i-play' : '#i-pause');
     b.querySelector('span').textContent = paused ? 'Resume' : 'Pause';
 }
 serial.on('pause', setPauseLabel);
+serial.on('flow', (stopped) => { if (running) $('progressBox').classList.toggle('waiting', stopped); });
 $('pauseBtn').onclick = () => serial.paused ? serial.resume() : serial.pause();
 $('stopBtn').onclick = async () => {
     cancelRun = true;
@@ -936,9 +1022,12 @@ function layerPrompt(i, n, st) {
         $('ldStep').textContent = `Colour ${i + 1} of ${n}`;
         $('ldSwatch').style.background = st.color || '#888';
         $('ldTitle').textContent = `Load ${st.label.toLowerCase()} vinyl`;
-        $('ldText').textContent = i === 0
+        const prevLeft = Math.max(0, (cutterFreeAt - performance.now()) / 1000);
+        const thisTime = estimate([st.groups.flatMap(g => g.paths)]);
+        $('ldText').textContent = (i === 0
             ? 'Put this colour’s vinyl in the cutter and set the origin, then press Cut.'
-            : 'Wait for the previous colour to finish cutting, swap in this colour’s vinyl at the same origin, then press Cut.';
+            : `Wait for the previous colour to finish cutting${prevLeft > 3 ? ` (about ${fmtDur(prevLeft)})` : ''}, swap in this colour’s vinyl at the same origin, then press Cut.`)
+            + ` This colour takes about ${fmtDur(thisTime)}.`;
         dlg.returnValue = '';
         dlg.onclose = () => resolve(dlg.returnValue || 'cancel');
         dlg.showModal();
@@ -991,7 +1080,17 @@ serial.on('log', (msg, type, bytes) => {
     let text = msg;
     if (termMode() === 'hex' && bytes) text = Array.from(bytes).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
     if (type === 'sent' && text.length > 400) text = text.slice(0, 400) + '…';
-    div.textContent = (type === 'sent' ? '→ ' : type === 'received' ? '← ' : '• ') + text;
+    const line = (type === 'sent' ? '→ ' : type === 'received' ? '← ' : '• ') + text;
+    const last = logEl.lastElementChild;
+    if (last && last.dataset.line === line && last.className === div.className) {
+        // collapse repeats: "← ok ×12"
+        last.dataset.count = (+last.dataset.count || 1) + 1;
+        last.textContent = `${line} ×${last.dataset.count}`;
+        logEl.scrollTop = logEl.scrollHeight;
+        return;
+    }
+    div.dataset.line = line;
+    div.textContent = line;
     logEl.appendChild(div);
     while (logEl.childElementCount > 500) logEl.firstChild.remove();
     logEl.scrollTop = logEl.scrollHeight;
@@ -1271,6 +1370,7 @@ function toast(msg, type = 'info', ms = 4500) {
 if (!serial.supported) $('serialWarning').hidden = false;
 applySettingsToDom();
 updateUndoButtons();
+updateCalibText();
 changed();
 
 // handy for debugging from the console

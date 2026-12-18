@@ -407,3 +407,6 @@ button:disabled { cursor: not-allowed; opacity: .45; }
 .opt.inline { min-height: 28px; }
 .segmented label.disabled { opacity: .4; pointer-events: none; }
 .tr-range input:focus-visible { box-shadow: none; }
+
+#cutEstimate { margin-top: 8px; text-align: center; }
+#calibText a { color: var(--accent-2); }

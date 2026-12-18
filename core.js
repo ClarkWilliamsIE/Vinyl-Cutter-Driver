@@ -588,3 +588,32 @@ export function parseHPGL(text) {
         return { ...p, closed: Math.abs(a[0] - a[n - 2]) < 1e-3 && Math.abs(a[1] - a[n - 1]) < 1e-3, pts: Float32Array.from(a) };
     });
 }
+
+// ─── Time estimate ──────────────────────────────────────────────────────────
+/**
+ * Rough cutting time in seconds for sequences of machine-space paths (each sequence starts
+ * and ends at the origin). Models cut/travel speed, a small cost per vertex (the cutter slows
+ * at every corner), blade up/down, and the serial line: the cutter can't go faster than the
+ * data arrives, which is what limits dense fills at 9600 baud.
+ */
+export function estimateSeconds(seqs, opts = {}) {
+    const vc = +opts.hpglSpeed > 0 ? +opts.hpglSpeed * 10 : Math.max(5, +opts.estSpeed || 80); // mm/s
+    const vt = Math.max(vc * 1.5, 120);
+    const bytesPerSec = Math.max(30, (+opts.baud || 9600) / 10);
+    let cut = 0, travel = 0, verts = 0, lifts = 0;
+    for (const seq of seqs) {
+        let px = 0, py = 0;
+        for (const p of seq) {
+            const a = p.pts;
+            travel += Math.hypot(a[0] - px, a[1] - py);
+            for (let k = 2; k < a.length; k += 2) cut += Math.hypot(a[k] - a[k - 2], a[k + 1] - a[k - 1]);
+            verts += a.length / 2;
+            lifts++;
+            px = a[a.length - 2]; py = a[a.length - 1];
+        }
+        travel += Math.hypot(px, py);
+    }
+    const motion = cut / vc + travel / vt + verts * 0.004 + lifts * 0.25;
+    const transmit = (verts * 13 + lifts * 4) / bytesPerSec; // ~13 bytes per "PD1234,5678;\n"
+    return Math.max(motion, transmit);
+}
