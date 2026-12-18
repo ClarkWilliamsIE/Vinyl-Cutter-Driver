@@ -864,7 +864,46 @@ function setRunning(on) {
     $('connText').textContent = on ? 'Cutting…' : (serial.isConnected ? 'Connected' : 'Not connected');
     setPauseLabel(false);
     updateCutButton();
+    keepAwake(on);
 }
+
+// ═══ Keep the computer awake while cutting (Screen Wake Lock API) ══════════════
+// The lock lasts while a job runs, including the pauses between colours in
+// colour-by-colour mode. Browsers drop it when the tab is hidden or minimised,
+// so it is re-taken when the tab comes back.
+let wakeLock = null, wakeWarned = false;
+async function keepAwake(on) {
+    if (!('wakeLock' in navigator)) {
+        if (on && !wakeWarned) { wakeWarned = true; toast('This browser can’t keep the computer awake — for long jobs, turn off sleep in your computer’s settings.', 'warn', 7000); }
+        return;
+    }
+    try {
+        if (on && !wakeLock && document.visibilityState === 'visible') {
+            const lock = await navigator.wakeLock.request('screen');
+            if (!running) { lock.release(); return; } // job ended while we were waiting
+            wakeLock = lock;
+            lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; updateAwakeBadge(); });
+        } else if (!on && wakeLock) {
+            const lock = wakeLock; wakeLock = null;
+            await lock.release();
+        }
+    } catch (err) {
+        serial.log(`Couldn’t keep the screen awake: ${err.message}`, 'warn');
+    }
+    updateAwakeBadge();
+}
+function updateAwakeBadge() {
+    $('awakeBadge').hidden = !(running && wakeLock);
+}
+document.addEventListener('visibilitychange', () => {
+    if (!running) return;
+    if (document.visibilityState === 'visible') {
+        keepAwake(true);
+    } else {
+        serial.log('Tab hidden during a job — the browser may let the computer sleep. Keep this tab visible until cutting finishes.', 'warn');
+    }
+});
+
 function setProgress(f, label) {
     $('progressFill').style.width = (f * 100).toFixed(1) + '%';
     $('progressText').textContent = `${label} — ${Math.round(f * 100)}% sent`;
