@@ -17,7 +17,7 @@ const DEFAULTS = {
     flowControl: 'hardware', lineEnding: 'crlf', rotate90: true, dtr: true, rts: true, throttleOn: false,
     throttleDelay: 50, park: 'start', hpglSpeed: '', hpglForce: '', penPerLayer: false, gFeed: '',
     gPenUp: '', gPenDown: '', gWaitOk: false, svgUnits: 'mm', jogStep: '10', showFill: false,
-    showTravel: false, showGrid: true, estSpeed: 80, safePacing: false, bufferBytes: 2048,
+    showTravel: false, showGrid: true, estSpeed: 80, safePacing: true, bufferBytes: 2048,
 };
 const S = (() => {
     try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; }
@@ -27,7 +27,9 @@ const S = (() => {
 // starved the cutter; move anyone still on that default to the new one
 if (!S._v || S._v < 2) { if (+S.bufferBytes === 512) S.bufferBytes = 2048; S._v = 2; }
 // v3: safe pacing back to off by default (send at full speed, obeying XON/XOFF)
-if (S._v < 3) { S.safePacing = false; S._v = 3; }
+if (S._v < 3) { S._v = 3; }
+// v4: safe pacing back on (faster corner-aware model, 2 KB buffer) — keeps blade lifts in step
+if (S._v < 4) { S.safePacing = true; if (+S.bufferBytes < 2048) S.bufferBytes = 2048; S._v = 4; }
 const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(S)); } catch { } };
 
 function jobOpts() {
