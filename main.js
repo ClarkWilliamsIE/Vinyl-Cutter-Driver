@@ -17,7 +17,7 @@ const DEFAULTS = {
     flowControl: 'hardware', lineEnding: 'crlf', rotate90: true, dtr: true, rts: true, throttleOn: false,
     throttleDelay: 50, park: 'start', hpglSpeed: '', hpglForce: '', penPerLayer: false, gFeed: '',
     gPenUp: '', gPenDown: '', gWaitOk: false, svgUnits: 'mm', jogStep: '10', showFill: false,
-    showTravel: false, showGrid: true, estSpeed: 80,
+    showTravel: false, showGrid: true, estSpeed: 80, safePacing: true, bufferBytes: 512,
 };
 const S = (() => {
     try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; }
@@ -165,6 +165,18 @@ function makeTracker(estSec, totalBytes, paced) {
     };
 }
 let activeTracker = null, cutterFreeAt = 0;
+
+/** settings for serial.js safe pacing: assume the cutter is no faster than the estimate speed */
+function pacingOpts() {
+    const vc = (S.protocol === 'hpgl' && +S.hpglSpeed > 0) ? +S.hpglSpeed * 10 : Math.max(5, +S.estSpeed || 80);
+    return {
+        enabled: S.safePacing !== false,
+        bufferBytes: Math.max(64, +S.bufferBytes || 512),
+        // safety margin: assume the cutter only reaches 80% of its speed setting
+        cutSpeed: vc * 0.8, travelSpeed: Math.max(vc * 1.2, 100),
+        slow: Math.max(1, calib.k || 1),   // learned: if jobs ran slower than modelled, pace slower
+    };
+}
 
 function updateStats() {
     const job = jobCache;
@@ -1128,6 +1140,7 @@ async function startCut(onlyColors) {
                 waitOk: S.protocol === 'gcode' && S.gWaitOk,
                 throttleMs: S.throttleOn ? Math.max(0, +S.throttleDelay || 0) : 0,
                 penUp: S.gPenUp, penDown: S.gPenDown,
+                pacing: pacingOpts(),
                 onProgress: (f, sent) => { activeTracker && activeTracker.update(sent); setProgress(f, label); },
             });
             if (res === 'aborted') { aborted = true; activeTracker = null; break; }
@@ -1345,7 +1358,7 @@ $('testCircleBtn').onclick = async () => {
     for (let i = 0; i <= 72; i++) { const t = i / 72 * Math.PI * 2; pts[i * 2] = 20 + 10 * Math.cos(t); pts[i * 2 + 1] = 20 + 10 * Math.sin(t); }
     const payload = payloadFor([{ paths: [{ closed: true, pts }], color: '#000000' }], { ...jobOpts(), park: 'origin' });
     setRunning(true);
-    try { await serial.runJob(payload, { protocol: S.protocol, waitOk: S.protocol === 'gcode' && S.gWaitOk, onProgress: f => setProgress(f, 'Test circle (20 mm)') }); }
+    try { await serial.runJob(payload, { protocol: S.protocol, waitOk: S.protocol === 'gcode' && S.gWaitOk, pacing: pacingOpts(), onProgress: f => setProgress(f, 'Test circle (20 mm)') }); }
     catch (err) { toast(err.message, 'error'); }
     setRunning(false);
 };

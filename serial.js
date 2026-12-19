@@ -10,6 +10,58 @@
  *  - optional "wait for ok" line-by-line streaming for GRBL-style G-code machines
  */
 
+/**
+ * Estimates how long the cutter takes to carry out a chunk of commands, so sending can be
+ * paced to the machine instead of the wire. Tracks pen position across chunks.
+ * Deliberately conservative-ish: per-command and blade up/down overheads are included.
+ */
+export function makeMotionModel(protocol, cutSpeed, travelSpeed) {
+    let x = 0, y = 0, down = false, abs = true;
+    const vc = Math.max(1, cutSpeed), vt = Math.max(vc, travelSpeed);
+    // overheads: blade up/down, per command, and per vertex (cutters slow down for every corner,
+    // so dense short segments take far longer than distance ÷ speed)
+    const PEN = 0.1, CMD = 0.004, VERTEX = 0.01;
+    if (protocol === 'hpgl') {
+        return (chunk) => {
+            let t = 0;
+            for (const raw of chunk.split(/[;\n]+/)) {
+                const c = raw.trim();
+                if (c.length < 2) continue;
+                const op = c.slice(0, 2).toUpperCase();
+                t += CMD;
+                if (op === 'PA') abs = true; else if (op === 'PR') abs = false;
+                if (op === 'PU') { if (down) t += PEN; down = false; }
+                else if (op === 'PD') { if (!down) t += PEN; down = true; }
+                else if (op !== 'PA' && op !== 'PR') continue;
+                const n = (c.slice(2).match(/[-+]?\d+(?:\.\d+)?/g) || []).map(Number);
+                for (let k = 0; k + 1 < n.length; k += 2) {
+                    const nx = abs ? n[k] / 40 : x + n[k] / 40, ny = abs ? n[k + 1] / 40 : y + n[k + 1] / 40;
+                    t += Math.hypot(nx - x, ny - y) / (down ? vc : vt) + VERTEX;
+                    x = nx; y = ny;
+                }
+            }
+            return t;
+        };
+    }
+    return (chunk) => {
+        let t = 0;
+        for (const raw of chunk.split('\n')) {
+            const c = raw.replace(/;.*/, '').trim().toUpperCase();
+            if (!c) continue;
+            t += CMD;
+            const g = c.match(/^G0*([0-3])\b/);
+            const mx = c.match(/X([-+]?\d*\.?\d+)/), my = c.match(/Y([-+]?\d*\.?\d+)/);
+            if (/^M[35]\b/.test(c) || /\bZ/.test(c)) t += PEN;
+            if (g && (mx || my)) {
+                const nx = mx ? +mx[1] : x, ny = my ? +my[1] : y;
+                t += Math.hypot(nx - x, ny - y) / (g[1] === '0' ? vt : vc) + VERTEX;
+                x = nx; y = ny;
+            }
+        }
+        return t;
+    };
+}
+
 export class SerialManager {
     constructor() {
         this.supported = typeof navigator !== 'undefined' && 'serial' in navigator;
@@ -18,7 +70,7 @@ export class SerialManager {
         this.reader = null;
         this.isConnected = false;
         this.lineEnding = '\r\n';
-        this.chunkSize = 128;     // small, command-aligned chunks so an XOFF takes effect quickly
+        this.chunkSize = 64;      // small, command-aligned chunks so pauses/XOFF take effect quickly
         this.baudRate = 9600;
         this.xoff = false;        // cutter asked us to stop sending (software flow control)
         this._xonWaiters = [];
@@ -253,11 +305,24 @@ export class SerialManager {
         };
 
         const mcYield = () => new Promise(r => { const mc = new MessageChannel(); mc.port1.onmessage = r; mc.port2.postMessage(null); });
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
         let sent = 0, penDown = false;
         const bytesPerMs = (this.baudRate || 9600) / 10 / 1000;    // 8N1 = 10 bits per byte
-        const LEAD_MS = 250;                                          // how far ahead of the wire we may queue
+        const LEAD_MS = 60;                                           // how far ahead of the wire we may queue
         let lineFree = performance.now();
         this.xoff = false;
+        const xoff0 = this.xoffCount;
+
+        // Safe pacing: model when the cutter will have *executed* each chunk and never let more
+        // than `bufferBytes` of not-yet-executed commands sit in its memory. This works even if
+        // the cutter has no working flow control at all; XON/XOFF is still obeyed on top.
+        const pacing = o.pacing && o.pacing.enabled && !o.waitOk ? o.pacing : null;
+        const model = pacing ? makeMotionModel(o.protocol, pacing.cutSpeed, pacing.travelSpeed) : null;
+        const inflight = []; let inflightBytes = 0, busyUntil = performance.now(), pacedWaits = 0;
+        const drain = () => {
+            const now = performance.now();
+            while (inflight.length && inflight[0][0] <= now) inflightBytes -= inflight.shift()[1];
+        };
         try {
             for (let i = 0; i < chunks.length; i++) {
                 if (job.paused && !job.aborted) {
@@ -285,8 +350,30 @@ export class SerialManager {
                 if (lead < 0) await new Promise(r => setTimeout(r, -lead));
                 if (this.xoff) { i--; continue; }
                 const bytes = enc.encode(chunks[i]);
+                if (pacing) {
+                    // wait until the cutter has (by our estimate) worked through enough of its buffer
+                    drain();
+                    let waited = false;
+                    while (inflight.length && inflightBytes + bytes.byteLength > pacing.bufferBytes) {
+                        if (job.aborted || job.paused || this.xoff) break;
+                        waited = true;
+                        await sleep(Math.max(5, Math.min(250, inflight[0][0] - performance.now())));
+                        drain();
+                    }
+                    if (waited) pacedWaits++;
+                    if (job.aborted) return 'aborted';
+                    if (job.paused || this.xoff) { i--; continue; }
+                }
                 await this.writer.write(bytes);
-                lineFree = Math.max(lineFree, performance.now()) + bytes.byteLength / bytesPerMs;
+                const now = performance.now();
+                lineFree = Math.max(lineFree, now) + bytes.byteLength / bytesPerMs;
+                if (pacing) {
+                    // the cutter can start these moves once they've arrived; it finishes them after
+                    // everything before them. Slower-than-expected machines: raise `slow`.
+                    const exec = model(chunks[i]) * 1000 * (pacing.slow || 1);
+                    busyUntil = Math.max(busyUntil, lineFree) + exec;
+                    inflight.push([busyUntil, bytes.byteLength]); inflightBytes += bytes.byteLength;
+                }
                 if (o.waitOk) {
                     const res = await this._waitOk();
                     if (res === 'abort') return 'aborted';
@@ -297,6 +384,11 @@ export class SerialManager {
                 o.onProgress && o.onProgress(sent / total, sent, total);
                 if (o.throttleMs > 0) await new Promise(r => setTimeout(r, o.throttleMs));
                 else await mcYield(); // not throttled in background tabs, unlike setTimeout(0)
+            }
+            if (!job.aborted) {
+                const x = this.xoffCount - xoff0;
+                this.log(`Flow: ${x ? `cutter sent ${x} XOFF (buffer-full) signal${x === 1 ? '' : 's'}` : 'cutter sent no XON/XOFF signals'}` +
+                    (pacing ? `; safe pacing held back ${pacedWaits} time${pacedWaits === 1 ? '' : 's'} (buffer ${pacing.bufferBytes} B, paced for ${Math.round(pacing.cutSpeed / (pacing.slow || 1))} mm/s with safety margin).` : '; safe pacing is off.'), 'info');
             }
             return job.aborted ? 'aborted' : 'done';
         } finally {
