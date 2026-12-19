@@ -309,7 +309,7 @@
                                 <label class="field" title="How fast the cutter really cuts. Used to pace sending and for time estimates (HPGL Speed overrides it). Lower = safer but slower."><span>Speed</span><input type="number" id="estSpeed" data-setting="estSpeed" min="5" max="1000" step="5"><em>mm/s</em></label>
                                 <label class="field" title="Most data allowed to wait in the cutter's memory. Lower = safer, higher = smoother."><span>Buffer</span><input type="number" id="bufferBytes" data-setting="bufferBytes" min="64" max="65536" step="64"><em>B</em></label>
                             </div>
-                            <p class="hint small">Still getting stray lines? Lower Speed (e.g. 40) or Buffer (e.g. 256). The Console shows what the cutter signalled after each job.</p>
+                            <p class="hint small">Too slow? Raise Speed to your cutter’s real speed. Stray lines? Lower Speed or Buffer (e.g. 512). The Console shows what the cutter signalled after each job.</p>
                             <p class="hint small" id="calibText"></p>
                         </div>
                         <div class="sub" data-show-for="hpgl">

@@ -16,11 +16,24 @@
  * Deliberately conservative-ish: per-command and blade up/down overheads are included.
  */
 export function makeMotionModel(protocol, cutSpeed, travelSpeed) {
-    let x = 0, y = 0, down = false, abs = true;
+    let x = 0, y = 0, down = false, abs = true, dx0 = 0, dy0 = 0;
     const vc = Math.max(1, cutSpeed), vt = Math.max(vc, travelSpeed);
-    // overheads: blade up/down, per command, and per vertex (cutters slow down for every corner,
-    // so dense short segments take far longer than distance ÷ speed)
-    const PEN = 0.1, CMD = 0.004, VERTEX = 0.01;
+    // overheads: blade up/down, per command, and corners. A corner costs time in proportion to
+    // how sharply the blade turns: smooth curves (many tiny, nearly straight steps) are almost
+    // free, a full reversal costs CORNER seconds.
+    const PEN = 0.1, CMD = 0.002, CORNER = 0.04;
+    const move = (nx, ny, cutting) => {
+        const ddx = nx - x, ddy = ny - y, len = Math.hypot(ddx, ddy);
+        if (len < 1e-9) return 0;
+        let t = len / (cutting ? vc : vt);
+        if (cutting && (dx0 || dy0)) {
+            const cos = Math.max(-1, Math.min(1, (ddx * dx0 + ddy * dy0) / len));
+            t += CORNER * Math.acos(cos) / Math.PI;
+        }
+        dx0 = cutting ? ddx / len : 0; dy0 = cutting ? ddy / len : 0;
+        x = nx; y = ny;
+        return t;
+    };
     if (protocol === 'hpgl') {
         return (chunk) => {
             let t = 0;
@@ -35,9 +48,7 @@ export function makeMotionModel(protocol, cutSpeed, travelSpeed) {
                 else if (op !== 'PA' && op !== 'PR') continue;
                 const n = (c.slice(2).match(/[-+]?\d+(?:\.\d+)?/g) || []).map(Number);
                 for (let k = 0; k + 1 < n.length; k += 2) {
-                    const nx = abs ? n[k] / 40 : x + n[k] / 40, ny = abs ? n[k + 1] / 40 : y + n[k + 1] / 40;
-                    t += Math.hypot(nx - x, ny - y) / (down ? vc : vt) + VERTEX;
-                    x = nx; y = ny;
+                    t += move(abs ? n[k] / 40 : x + n[k] / 40, abs ? n[k + 1] / 40 : y + n[k + 1] / 40, down);
                 }
             }
             return t;
@@ -52,11 +63,7 @@ export function makeMotionModel(protocol, cutSpeed, travelSpeed) {
             const g = c.match(/^G0*([0-3])\b/);
             const mx = c.match(/X([-+]?\d*\.?\d+)/), my = c.match(/Y([-+]?\d*\.?\d+)/);
             if (/^M[35]\b/.test(c) || /\bZ/.test(c)) t += PEN;
-            if (g && (mx || my)) {
-                const nx = mx ? +mx[1] : x, ny = my ? +my[1] : y;
-                t += Math.hypot(nx - x, ny - y) / (g[1] === '0' ? vt : vc) + VERTEX;
-                x = nx; y = ny;
-            }
+            if (g && (mx || my)) t += move(mx ? +mx[1] : x, my ? +my[1] : y, g[1] !== '0');
         }
         return t;
     };
