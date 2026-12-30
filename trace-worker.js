@@ -462,6 +462,15 @@ self.onmessage = (e) => {
             let a = smooth(raw, smoothIt);
             a = simplify(a, eps);
             if (a.length < 4 || length(a) < minL) return;
+            if (minL > 0) {
+                // a tiny closed loop can still be 3 mm "long" all the way round — judge loops by their size
+                let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+                for (let k = 0; k < a.length; k += 2) {
+                    if (a[k] < x0) x0 = a[k]; if (a[k] > x1) x1 = a[k];
+                    if (a[k + 1] < y0) y0 = a[k + 1]; if (a[k + 1] > y1) y1 = a[k + 1];
+                }
+                if (Math.max(x1 - x0, y1 - y0) < minL) return;
+            }
             paths.push({ color, closed: !forceOpen && isClosed(a), pts: toMM(a) });
         };
 
@@ -484,7 +493,12 @@ self.onmessage = (e) => {
                 const first = Math.max(0, penR);
                 for (let L = first; L <= max && levels.length < 4000; L += step) levels.push(L);
                 if (opts.thinAreas && first > 0.75) {
-                    for (const c of medialAxis(sd, W, Ht, 0, first)) finish(m.color, c, true);
+                    // lines thinner than the pen get one stroke down their middle — use a proper
+                    // connected skeleton (the old ridge finder broke thin lines into dashes)
+                    const sk = thin(pm, W, Ht);
+                    const lim = first + 0.75;
+                    for (let i = 0; i < sk.length; i++) if (sk[i] && sd[i] > lim) sk[i] = 0;
+                    for (const c of traceSkeleton(sk, sd, W, Ht)) finish(m.color, c, true);
                 }
             }
             let field = sd;
