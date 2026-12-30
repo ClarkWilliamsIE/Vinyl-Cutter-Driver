@@ -462,7 +462,7 @@ self.onmessage = (e) => {
             let a = smooth(raw, smoothIt);
             a = simplify(a, eps);
             if (a.length < 4 || length(a) < minL) return;
-            if (minL > 0 && minL === minLen) {
+            if (minL > 0) {
                 // a tiny closed loop can still be 3 mm "long" all the way round — judge loops by their size
                 let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
                 for (let k = 0; k < a.length; k += 2) {
@@ -513,11 +513,15 @@ self.onmessage = (e) => {
             // fill mode: small inner rings near the middle are kept even if shorter than "Min length",
             // otherwise the centre of every shape is left blank
             const fillPenR = Math.max(0, +opts.penMM || 0) / 2 * pxPerMM;
-            // rings two or more steps in are inside a genuinely filled area: keep them however small,
-            // so the middle isn't left empty. Rings 0–1 (edges, slightly-thick lines) obey Min length → no specks
-            const innerMin = mode === 'fill' ? Math.min(minLen, Math.max(1, fillPenR * 2)) : minLen;
+            const innerMin = minLen; // Min length applies to every line (no tiny specks)
+            if (mode === 'fill' && levels.length) {
+                // whatever gap is left in the middle (past the last ring) gets one stroke down its centre
+                const unit = field === sd ? Math.max(0.25, (+opts.spacingMM || 0.5) * pxPerMM) : 1;
+                const last = levels[levels.length - 1];
+                for (const c of medialAxis(field, W, Ht, last + unit * 0.35, Infinity)) finish(m.color, c, true, innerMin);
+            }
             levels.forEach((L, li) => {
-                for (const c of isoContours(field, W, Ht, L)) finish(m.color, c, false, li >= 2 ? innerMin : minLen);
+                for (const c of isoContours(field, W, Ht, L)) finish(m.color, c, false, li > 0 ? innerMin : minLen);
                 if (li % 10 === 9) self.postMessage({ id, type: 'progress', value: (mi + li / levels.length) / masks.length });
             });
             self.postMessage({ id, type: 'progress', value: (mi + 1) / masks.length });
