@@ -529,6 +529,17 @@ export function initTrace(api) {
     }
 
     $('trCancel').onclick = () => dlg.close();
+    $('trReset').onclick = () => {
+        O = { ...DEFAULT_OPTS };
+        saveOpts();
+        singleStyle = 'fill';
+        if (src?.kind === 'image') { mode = 'outline'; clusters = []; if (O.colorMode === 'multi') detectColors(); }
+        else if (src?.kind === 'vector') { mode = 'fill'; src.colors.forEach(c => { c.enabled = true; c.style = 'fill'; }); }
+        if (picking) setPicking(false);
+        syncControls();
+        renderAllSwatches();
+        changed();
+    };
     dlg.addEventListener('close', () => { src = null; result = null; seq++; if (picking) setPicking(false); });
     $('trApply').onclick = async () => {
         if (!result || !result.paths.length) return;
