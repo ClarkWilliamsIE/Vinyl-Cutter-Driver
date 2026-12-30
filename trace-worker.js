@@ -513,20 +513,11 @@ self.onmessage = (e) => {
             // fill mode: small inner rings near the middle are kept even if shorter than "Min length",
             // otherwise the centre of every shape is left blank
             const fillPenR = Math.max(0, +opts.penMM || 0) / 2 * pxPerMM;
-            // inner rings of a filled shape must never be dropped, or the middle is left empty —
-            // only throw away ones smaller than the pen tip itself
+            // rings two or more steps in are inside a genuinely filled area: keep them however small,
+            // so the middle isn't left empty. Rings 0–1 (edges, slightly-thick lines) obey Min length → no specks
             const innerMin = mode === 'fill' ? Math.min(minLen, Math.max(1, fillPenR * 2)) : minLen;
-            if (mode === 'fill' && levels.length) {
-                // whatever gap is left in the middle (past the last ring) gets one stroke down its centre
-                const unit = field === sd ? Math.max(0.25, (+opts.spacingMM || 0.5) * pxPerMM) : 1;
-                const last = levels[levels.length - 1];
-                const gapAt = last + Math.min(unit * 0.35, field === sd ? fillPenR * 0.6 : 0.35);
-                const sk = thin(pm, W, Ht);
-                for (let i = 0; i < sk.length; i++) if (sk[i] && field[i] <= gapAt) sk[i] = 0;
-                for (const c of traceSkeleton(sk, sd, W, Ht)) finish(m.color, c, true, innerMin);
-            }
             levels.forEach((L, li) => {
-                for (const c of isoContours(field, W, Ht, L)) finish(m.color, c, false, li > 0 ? innerMin : minLen);
+                for (const c of isoContours(field, W, Ht, L)) finish(m.color, c, false, li >= 2 ? innerMin : minLen);
                 if (li % 10 === 9) self.postMessage({ id, type: 'progress', value: (mi + li / levels.length) / masks.length });
             });
             self.postMessage({ id, type: 'progress', value: (mi + 1) / masks.length });
