@@ -499,7 +499,7 @@ self.onmessage = (e) => {
             // fill mode: small inner rings near the middle are kept even if shorter than "Min length",
             // otherwise the centre of every shape is left blank
             const fillPenR = Math.max(0, +opts.penMM || 0) / 2 * pxPerMM;
-            const innerMin = mode === 'fill' ? Math.min(minLen, Math.max(1, fillPenR * 2)) : minLen;
+            const innerMin = minLen; // Min length applies to every line (no tiny specks)
             if (mode === 'fill' && levels.length) {
                 // whatever gap is left in the middle (past the last ring) gets one stroke down its centre
                 const unit = field === sd ? Math.max(0.25, (+opts.spacingMM || 0.5) * pxPerMM) : 1;
